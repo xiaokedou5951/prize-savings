@@ -196,7 +196,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 ### P3 · M1 审计与上线（按需，依赖 P0–P2 完成）
 
 - P3-1 审计准备包（不变量文档、攻击面分析、已知风险）
-- P3-2 主网 fork 全链路 dry-run
+- P3-2 主网 fork 全链路 dry-run（✅ 2026-11-30 已完成零资金 dry-run：配置自洽、取整 bug 主网复现 + buffer 修复、开奖机制事件验证；详见 `docs/testing/manual-e2e-v2.1.md` §7.1。真实主网广播仍待 M1）
 - P3-3 主网部署 + bug bounty
 
 ---

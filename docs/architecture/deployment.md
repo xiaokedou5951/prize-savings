@@ -37,8 +37,11 @@ Base 主网（fork 测试用）：
 |------|------|
 | Aave Pool | `0xA238Dd80C259a72e81d7e4664a9801593F98d1c5` |
 | USDC | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
-| USDC StataToken | `0xC768c589647798a6EE01A91FdE98EF2ed046DBD6` |
+| USDC StataToken（Static Aave Base USDC，✅ 主网 fork 预演验证） | `0x4EA71A20e655794051D1eE8b6e4A3269B13ccaCc` |
+| USDC StataToken（Wrapped Aave Base USDC，备用，未验证） | `0xC768c589647798a6EE01A91FdE98EF2ed046DBD6` |
 | aUSDC | `0x4e65fE4DbA92790696d040ac24Aa414708F5c0AB` |
+
+> 主网对原生 USDC 存在两个 Aave ERC-4626 包装器，`asset()` 均为原生 USDC `0x8335…`，`Deploy.s.sol` 的 `asset()` 匹配校验对两者都通过。但只有 `0x4EA7…`（Static Aave Base USDC）已在主网 fork 上端到端验证（见 `docs/testing/manual-e2e-v2.1.md` §7.1）；真实主网部署前若改用 `0xC768…`，须重新验证取整行为与 buffer 量级。
 
 Base Sepolia（测试网部署用）：
 
@@ -48,9 +51,14 @@ Base Sepolia（测试网部署用）：
 | USDC（测试币） | `0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f` |
 | USDC StataToken | `0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a` |
 | PoolAddressesProvider | `0xE4C23309117Aa30342BFaae6c95c6478e0A4Ad00` |
-| Chainlink VRF Coordinator v2.5 | `0x5D292299385dDa5728b528490209481c887F517d` |
+| Chainlink VRF Coordinator v2.5 | `0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE` |
+| VRF 30 gwei Key Hash | `0x9e1344a1247c8a1785d0a4681a27152bffdb43666ae5bf7d14d24a5efd44bf71` |
+| LINK（测试币） | `0xE4aB69C077896252FAFBD49EFD26B5D171A32410` |
+| VRF Wrapper | `0x7a1BaC17Ccc5b313516C5E16fb24f7659aA5ebed` |
 
-> VRF 订阅需在 [Chainlink Subscription Manager](https://vrf.chain.link) 创建并注资（Base Sepolia 用测试 ETH），记下 `subId`；部署后需将 RngRelay 地址添加为 consumer。Coordinator 地址来自 Chainlink 官方文档，使用前建议再核对。
+> ⚠️ 旧 Coordinator 地址 `0x5D292299385dDa5728b528490209481c887F517d` **已在链上失效**（2026-11 复核 `cast code` 返回空、无代码），切勿使用。当前有效地址来自 Chainlink 官方文档 [vrf/v2-5/supported-networks](https://docs.chain.link/vrf/v2-5/supported-networks) 的 Base Sepolia 行，并已链上核验（有代码、有余额）。`deploy-testnet.sh` 已内置该默认值；地址仍属外部协议、不属本仓库 SSOT，使用前建议与官方文档再核对。
+>
+> VRF 订阅需在 [Chainlink Subscription Manager](https://vrf.chain.link) 创建（选 **v2.5**）并注资（Base Sepolia 用**测试 ETH**，native payment），记下 `subId`；部署后需将 RngRelay 地址添加为 consumer。背景：Chainlink VRF v2（非 2.5）将于 2026-11-30 关停，本项目用 v2.5 不受影响。
 
 ## 本地部署步骤
 
@@ -94,22 +102,39 @@ cast send --rpc-url $RPC --private-key $PK0 $RNG_RELAY "setSubId(uint256)" $SUB_
 用 [scripts/deploy-testnet.sh](../../scripts/deploy-testnet.sh)（`pnpm deploy:testnet`），脚本做 RPC 预检、配置完整性检查、`forge script --broadcast`、地址提取：
 
 ```bash
+# （可选）首笔 draw 立即可开奖：把 periodOffset 设为过去 ~1 天。
+# 不设则首笔开奖在部署后 ~24h（nextDrawStart）。主网/本地请勿设置。
+export DRAW_PERIOD_OFFSET=$(( $(date +%s) - 86400 + 5 ))
+
 BASE_SEPOLIA_RPC_URL=<RPC> \
 DEPLOYER_PRIVATE_KEY=0x<部署账户私钥> \
 USDC_ADDRESS=0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f \
 YIELD_VAULT_ADDRESS=0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a \
-VRF_COORDINATOR=0x5D292299385dDa5728b528490209481c887F517d \
-VRF_KEY_HASH=0x<VRF key hash> \
+VRF_COORDINATOR=0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE \
+VRF_KEY_HASH=0x9e1344a1247c8a1785d0a4681a27152bffdb43666ae5bf7d14d24a5efd44bf71 \
 VRF_SUB_ID=<VRF subscription id> \
   pnpm deploy:testnet
 ```
 
+> `VRF_COORDINATOR` 与 `VRF_KEY_HASH` 已在 `deploy-testnet.sh` 内置上表默认值，可省略不写；显式写出仅为自文档化。`VRF_SUB_ID` 为用户专属、**必填**。
+>
+> **广播前先 dry-run**（强烈建议，零成本排错）：把 `pnpm deploy:testnet` 换成直接跑 `forge script` **不带 `--broadcast`**，模拟成功（不 revert）再实际广播：
+> ```bash
+> BASE_SEPOLIA_RPC_URL=<RPC> DEPLOYER_PRIVATE_KEY=0x<部署账户私钥> \
+> USDC_ADDRESS=0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f \
+> YIELD_VAULT_ADDRESS=0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a \
+> VRF_COORDINATOR=0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE \
+> VRF_KEY_HASH=0x9e1344a1247c8a1785d0a4681a27152bffdb43666ae5bf7d14d24a5efd44bf71 \
+> VRF_SUB_ID=<id> DRAW_PERIOD_OFFSET=$(( $(date +%s) - 86400 + 5 )) \
+>   forge script contracts/script/Deploy.s.sol --root contracts --rpc-url <RPC>
+> ```
+
 前置条件：
 
-1. 部署账户持有 Base Sepolia 测试 USDC（水龙头领取；仅 ETH 而无 USDC 无法完成部署后冒烟）。
+1. 部署账户持有 Base Sepolia 测试 ETH（gas）+ 测试 USDC（≥ `PRIZE_VAULT_BUFFER` 默认 5 USDC 用于播种 rounding buffer，另备冒烟用）。USDC 水龙头：[faucet.circle.com](https://faucet.circle.com) 或 [faucets.chain.link/circle](https://faucets.chain.link/circle)；仅 ETH 无 USDC 会导致部署 revert `DeployVaultBufferInsufficient` 且无法冒烟。
 2. 收益源用上表 StataToken（主路径，输出 `YvType: stata`）；若 stata 份额为 0，按脚本警告先对其 seed 存款（份额发死地址）再开放 PrizeVault 存款。
 3. `PRIZE_TOKEN_ADDRESS` 可省略（部署 MockERC20 奖币，liquidator 需自行 mint）。
-4. **VRF 订阅**：在 [Chainlink Subscription Manager](https://vrf.chain.link) 创建订阅并注资（Base Sepolia 用测试 ETH，native payment）。记下 `subId`，填入 `VRF_SUB_ID`。`VRF_KEY_HASH` 选 Base Sepolia 可用的 key hash（见 Chainlink 文档）。`VRF_COORDINATOR` 用上表地址。
+4. **VRF 订阅**：在 [Chainlink Subscription Manager](https://vrf.chain.link) 创建订阅（选 **v2.5**）→ 选 Base Sepolia → 注资测试 ETH（native payment，建议 ≥0.1 ETH）→ 确认状态 Active，记下 `subId` 填入 `VRF_SUB_ID`。`VRF_KEY_HASH` 用上表 30 gwei 值，`VRF_COORDINATOR` 用上表地址。
 
 部署后必做：
 
@@ -117,8 +142,20 @@ VRF_SUB_ID=<VRF subscription id> \
 2. **VRF consumer 注册**：在 Chainlink Subscription Manager 中将部署得到的 RngRelay 地址添加为订阅 consumer（或由订阅 owner 调 `addConsumer(subId, rngRelay)`）。未添加则 `requestDraw` 会 revert `InvalidConsumer`。
 3. **生产 SSOT（可选）**：若要把真实 Base Sepolia 地址固化为团队共享的 SSOT，可把 8 个地址补入 [deployments.ts](../../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[84532]` 并同 PR 提交。此时 env 仍可覆盖（优先级更高），便于本地 fork 测试用不同地址。**禁止预填占位假地址**。
 4. **前端切换**：确认 `frontend/.env.local` 中 `NEXT_PUBLIC_CHAIN_ID=84532` 且 8 个地址非空，`pnpm frontend:build` 验证。
-5. **冒烟**：对 PrizeVault 小额 `deposit` → `redeem` roundtrip；`cast call` 验证 `PrizeVault.totalAssets() >= totalSupply()`。
-6. **开奖冒烟**：warp 到 `nextDrawStart()` 后 `cast send $RNG_RELAY "requestDraw()"`，等待 VRF 回调（测试网约 1-2 分钟），确认 `DrawFulfilled` 事件。
+5. **接线校验**：`cast call $PRIZE_POOL "drawManager()(address)"` 应等于 RngRelay；`cast call $RNG_RELAY "subId()(uint256)"` 应等于配置的 `VRF_SUB_ID`；`cast call $RNG_RELAY "pendingRequestId()(uint256)"` 应为 0。
+6. **rounding buffer 已由部署脚本自动播种（先于任何用户存款）**：`PrizeVault` 把 `convertToShares/Assets` 设为恒等映射（本金 1:1），而真实 StataToken 存/取款各向下取整约 1 单位 → 首笔存款后 `totalAssets() < totalSupply()`，全额 `redeem` 会 revert `ERC20: transfer amount exceeds balance`。`Deploy.s.sol` 在非 mock 收益源（stata / aave-adapter）部署末尾，自动由部署者向 `PrizeVault` **直接转账** `PRIZE_VAULT_BUFFER`（默认 5 USDC，普通 `transfer`，不调 `deposit`、不 mint 份额）做实 buffer；部署者 USDC 余额不足会 revert `DeployVaultBufferInsufficient`。mock 本地路径无舍入，跳过。设 `PRIZE_VAULT_BUFFER=0` 可跳过自动播种（需手动补），后续 buffer 耗尽时也可手动 top-up：
+   ```bash
+   cast send --rpc-url $RPC --private-key $DEPLOYER $USDC "transfer(address,uint256)" $PRIZE_VAULT 5000000   # 5 USDC
+   ```
+   校验 `totalAssets() >= totalSupply()` 成立。5 USDC ≈ 5e6 单位可吸收约百万级存取的取整尘，后续收益入账会持续增厚 buffer。已在 Base Sepolia fork 验证（2 USDC 解开被卡住的 100 USDC 全额赎回）；Base 主网 fork 同样复现（主网 StataToken 存/取共向下取整 2 单位，存 100 USDC 后 `totalAssets=99,999,998`，2 USDC buffer 后全额赎回成功）。CI 复现：[`contracts/test/RoundingInvariants.t.sol`](../../contracts/test/RoundingInvariants.t.sol) 用会舍入的 `RoundingMockERC4626` 覆盖该不变量。根因与测试覆盖缺口见 `docs/testing/manual-e2e-v2.1.md` §8 FAQ。
+7. **冒烟**：对 PrizeVault 小额 `deposit` → `redeem` roundtrip（**先完成步骤 6 的 buffer 播种**）；`cast call` 验证 `PrizeVault.totalAssets() >= totalSupply()`（零损失）与 `TwabController.totalSupply() == PrizeVault.totalSupply()`（份额守恒）。
+8. **开奖冒烟**：
+   - 若部署时设了 `DRAW_PERIOD_OFFSET`（过去时间），部署后 `nextDrawStart() <= now`，立即可请求；否则需等到 `cast call $PRIZE_POOL "nextDrawStart()(uint32)"` 对应的时间戳（默认部署后 ~24h，真实链无法 warp）。
+   - `cast send $RNG_RELAY "requestDraw()"`，**`pendingRequestId` 非零期间勿重复请求**（会 revert `RngRelayRequestInFlight`）。
+   - 等待 VRF 回调（Base Sepolia 约 1-2 分钟：3 确认 + Chainlink 处理）。轮询 `cast call $RNG_RELAY "pendingRequestId()(uint256)"` 归零即回调完成。
+   - **用 `cast tx <回调交易hash>` 看 receipt 验证事件**（避免公共 RPC `eth_getLogs` 区块范围限制）：回调交易应含 RngRelay 的 `DrawFulfilled(requestId, drawId, randomNumber)` 与 PrizePool 的 `DrawAwarded(drawId, ...)`。`drawId` 从 0 递增到 1 即开奖成功。
+   - 注意：设了 offset 时首笔 draw 的 TWAB 窗口在过去，若无部署前存款则 `totalTwab` 为 0、无中奖者——此步只验证**开奖机制**，中奖/领奖留待下一自然 draw。
+   - **回调失败回退**：若 `pendingRequestId` 长时间不归零（回调丢失或 Out of Gas），owner 可调 `setCallbackGasLimit(uint32)` 提高 gas（如 1_000_000）→ `resetPendingRequest()` 清零在途 → 重新 `requestDraw()`。
 
 ## 已部署地址（SSOT）
 
@@ -156,6 +193,7 @@ VRF_SUB_ID=<VRF subscription id> \
 | `USDC_ADDRESS` / `PRIZE_TOKEN_ADDRESS` | 指向已部署代币；缺省时本地部署 mock（USDC 仅限 31337） |
 | `YIELD_VAULT_ADDRESS` | 收益源主路径（现成 ERC-4626，如 Aave StataToken） |
 | `AAVE_POOL` / `AAVE_ATOKEN` / `AAVE_ADAPTER_SEED` | 适配器回退路径（与 `YIELD_VAULT_ADDRESS` 互斥，配一半 revert；seed 默认 1_000 USDC） |
+| `PRIZE_VAULT_BUFFER` | PrizeVault rounding buffer（默认 5 USDC）；非 mock 收益源部署时由部署者直接转入 PrizeVault（不 mint 份额）；设 0 跳过需手动补 |
 | `BASE_RPC_URL` | Base 主网 RPC，仅 fork 测试用；未设时 `ForkStataYield.t.sol` 自动 skip |
 | `BASE_SEPOLIA_RPC_URL` | Base Sepolia RPC，`pnpm deploy:testnet` 必填 |
 | `VRF_COORDINATOR` | Chainlink VRF Coordinator v2.5 地址（非本地必填；本地用内置 mock） |
@@ -163,6 +201,7 @@ VRF_SUB_ID=<VRF subscription id> \
 | `VRF_SUB_ID` | VRF 订阅 ID（非本地必填；本地由 deploy-local.sh 创建并注入） |
 | `VRF_REQUEST_CONFIRMATIONS` | VRF 请求确认数（默认 3） |
 | `VRF_CALLBACK_GAS_LIMIT` | VRF 回调 gas 上限（默认 500_000） |
+| `DRAW_PERIOD_OFFSET` | 可选，uint256 秒级时间戳；非 0 时覆盖 `PrizePool.drawPeriodOffset`（默认 `block.timestamp`）。测试网设为过去时间可让首笔 draw 部署后立即可开奖；主网/本地勿设 |
 
 ## 开奖管理（部署后必做）
 

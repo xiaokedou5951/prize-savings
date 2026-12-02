@@ -30,12 +30,17 @@ import { VRFCoordinatorV2_5Mock } from "@chainlink/contracts/src/v0.8/vrf/mocks/
 ///        PRIZE 奖币不在本金路径，允许测试网 mock（脚本打印提示）。
 ///      - VRF：本地（31337）自动部署 VRFCoordinatorV2_5Mock + 创建订阅 + 注资；
 ///        非本地链必须显式配置 VRF_COORDINATOR / VRF_KEY_HASH / VRF_SUB_ID，否则 revert。
+///      - DRAW_PERIOD_OFFSET：可选，uint256 秒级时间戳。非 0 时覆盖 PrizePool 的
+///        drawPeriodOffset（默认 block.timestamp）。测试网设为过去时间可让首笔 draw
+///        部署后立即可开奖，便于验证 VRF 回调；主网/本地请勿设置（保持默认）。
 contract Deploy is Script {
     using SafeERC20 for IERC20;
 
     uint32 internal constant DAILY = 1 days;
     /// @notice 适配器首充默认金额（1_000 USDC），可用 AAVE_ADAPTER_SEED 覆盖。
     uint256 internal constant DEFAULT_ADAPTER_SEED = 1_000e6;
+    /// @notice PrizeVault rounding buffer 默认金额（5 USDC），可用 PRIZE_VAULT_BUFFER 覆盖（设 0 跳过）。
+    uint256 internal constant DEFAULT_VAULT_BUFFER = 5e6;
     /// @notice 死地址：seed 份额接收者，锁死首充份额以锚定适配器汇率。
     address internal constant DEAD_ADDRESS = address(0xdEaD);
     uint16 internal constant DEFAULT_VRF_REQUEST_CONFIRMATIONS = 3;
@@ -46,6 +51,7 @@ contract Deploy is Script {
     error DeployAaveConfigIncomplete(address pool, address aToken);
     error DeployYieldVaultAssetMismatch(address yieldVault, address usdc);
     error DeploySeedInsufficient(uint256 balance, uint256 seed);
+    error DeployVaultBufferInsufficient(uint256 balance, uint256 buffer);
     error DeployVrfConfigRequired(uint256 chainId);
 
     function run() external {
@@ -75,7 +81,11 @@ contract Deploy is Script {
             : ITwabController(address(new SimpleTwabController()));
 
         // 4. 奖池（drawManager 临时设为 deployer，稍后交接给 RngRelay）
-        uint32 periodOffset = uint32(block.timestamp);
+        //    periodOffset 默认 block.timestamp（主网/本地不变）；测试网可设 DRAW_PERIOD_OFFSET
+        //    为过去时间，使首笔 draw 在部署后立即可开奖（窗口在过去，仅验开奖机制，不验中奖）。
+        //    env 未设或为 0 时回落 block.timestamp（unix 时间戳远大于 0，不会误触发）。
+        uint256 rawOffset = vm.envOr("DRAW_PERIOD_OFFSET", uint256(0));
+        uint32 periodOffset = rawOffset != 0 ? uint32(rawOffset) : uint32(block.timestamp);
         PrizePool prizePool = new PrizePool(prizeToken, twab, DAILY, periodOffset, deployer);
 
         // 5. RngRelay（Chainlink VRF v2.5 consumer，作为 PrizePool 的 drawManager）
@@ -92,6 +102,12 @@ contract Deploy is Script {
         // 8. 组装授权
         TwabController(address(twab)).setVault(address(vault));
         vault.setLiquidationPair(address(pair));
+
+        // 9. 播种 PrizeVault rounding buffer（方案 A，非 mock 收益源）：
+        //    真实 ERC-4626（StataToken / 适配器）存/取向舍入，恒等份额记账下
+        //    totalAssets() < totalSupply()，会导致全额赎回 revert。直接转 loose USDC
+        //    （不 mint 份额）抬高 totalAssets 吸收舍入尘。mock 收益源无舍入，跳过。
+        _seedVaultBuffer(usdc, vault, deployer, yvType);
 
         vm.stopBroadcast();
 
@@ -187,6 +203,27 @@ contract Deploy is Script {
         } else {
             revert DeployYieldSourceRequired(block.chainid);
         }
+    }
+
+    /// @dev 向 PrizeVault 直接转账 loose USDC 做实 rounding buffer（方案 A）。
+    ///      mock 收益源不取整，无需 buffer 且不破坏本地确定性部署，故跳过。
+    ///      buffer 金额由 PRIZE_VAULT_BUFFER 覆盖（默认 5 USDC），设 0 可跳过（需手动补）。
+    function _seedVaultBuffer(IERC20 usdc, PrizeVault vault, address deployer, string memory yvType) internal {
+        if (keccak256(bytes(yvType)) == keccak256(bytes("mock"))) {
+            return;
+        }
+        uint256 buffer = vm.envOr("PRIZE_VAULT_BUFFER", uint256(DEFAULT_VAULT_BUFFER));
+        if (buffer == 0) {
+            console.log(
+                unicode"INFO: PRIZE_VAULT_BUFFER=0，跳过 PrizeVault rounding buffer 播种（需手动补）"
+            );
+            return;
+        }
+        if (usdc.balanceOf(deployer) < buffer) {
+            revert DeployVaultBufferInsufficient(usdc.balanceOf(deployer), buffer);
+        }
+        usdc.safeTransfer(address(vault), buffer);
+        console.log("VaultBuffer:", buffer);
     }
 
     /// @dev 部署 RngRelay（Chainlink VRF v2.5 consumer）。

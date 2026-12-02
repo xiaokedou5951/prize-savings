@@ -4,8 +4,9 @@
 #
 # 必填（环境变量，不入库）：
 #   BASE_SEPOLIA_RPC_URL    Base Sepolia RPC（Alchemy / PublicNode 等）
-#   DEPLOYER_PRIVATE_KEY    部署者私钥（需持有 ETH 支付 gas；stata 路径无需额外 USDC，
-#                           适配器回退路径需持有 seed 金额的 USDC）
+#   DEPLOYER_PRIVATE_KEY    部署者私钥（需持有 ETH 支付 gas；stata/适配器路径均需持有
+#                           至少 PRIZE_VAULT_BUFFER（默认 5 USDC）用于播种 rounding buffer，
+#                           适配器回退路径还需持有 AAVE_ADAPTER_SEED 金额的 USDC）
 #
 # 可选（默认值见 docs/architecture/deployment.md 的 Aave 地址表）：
 #   USDC_ADDRESS             测试 USDC
@@ -34,7 +35,24 @@ if [ -z "${YIELD_VAULT_ADDRESS:-}" ] && [ -z "${AAVE_POOL:-}" ]; then
   exit 1
 fi
 
-echo ">> 部署合约到 Base Sepolia (chainId 84532)..."
+# VRF v2.5 配置（Chainlink 官方 Base Sepolia 参数，2026-11 链上核验有效）。
+# 用户可覆盖；VRF_SUB_ID 为用户专属订阅 ID，必须显式提供。
+# 注意：旧地址 0x5D292299385dDa5728b528490209481c887F517d 已在链上失效（无代码），勿用。
+export VRF_COORDINATOR="${VRF_COORDINATOR:-0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE}"
+export VRF_KEY_HASH="${VRF_KEY_HASH:-0x9e1344a1247c8a1785d0a4681a27152bffdb43666ae5bf7d14d24a5efd44bf71}"
+: "${VRF_SUB_ID:?错误：必须设置 VRF_SUB_ID（Chainlink v2.5 订阅 ID，在 vrf.chain.link 创建并注资测试 ETH）}"
+export VRF_SUB_ID
+
+# 可选：覆盖奖池 periodOffset（测试网设为过去时间，首笔 draw 部署后立即可开奖）。
+# 未设置时 Deploy.s.sol 回落 block.timestamp（主网/本地默认行为，勿改）。
+[ -n "${DRAW_PERIOD_OFFSET:-}" ] && export DRAW_PERIOD_OFFSET
+# 转发可选的代币/收益源/VRF 调优配置（ambient env 已设置时透传给 forge 的 vm.envOr）。
+for v in USDC_ADDRESS PRIZE_TOKEN_ADDRESS YIELD_VAULT_ADDRESS AAVE_POOL AAVE_ATOKEN AAVE_ADAPTER_SEED \
+         PRIZE_VAULT_BUFFER VRF_REQUEST_CONFIRMATIONS VRF_CALLBACK_GAS_LIMIT; do
+  [ -n "${!v:-}" ] && export "$v"
+done
+
+echo ">> 部署合约到 Base Sepolia (chainId 84532) [VRF_COORDINATOR=${VRF_COORDINATOR}]..."
 DEPLOYER_PRIVATE_KEY="$DEPLOYER_PRIVATE_KEY" TWAB_MODE="${TWAB_MODE:-simple}" \
   forge script contracts/script/Deploy.s.sol --root "$ROOT_DIR/contracts" \
     --rpc-url "$BASE_SEPOLIA_RPC_URL" --broadcast 2>&1 | tee "$OUT_FILE"
@@ -55,8 +73,10 @@ PRIZE_VAULT=$(extract_address "PrizeVault")
 LIQUIDATION_PAIR=$(extract_address "LiqPair")
 YV_TYPE=$(sed -n 's/^[[:space:]]*YvType[[:space:]]*: *//p' "$OUT_FILE" | tail -n 1 || true)
 
-# Base Sepolia Chainlink VRF v2.5 Coordinator（Chainlink 官方地址，非我们部署）
-VRF_COORDINATOR=0x5D292299385dDa5728b528490209481c887F517d
+# VRF Coordinator：取部署输出里实际使用的地址（非本地链即上方 VRF_COORDINATOR 的值），
+# 缺省回落已 export 的默认/覆盖值。不再硬编码，避免地址漂移。
+VRF_COORDINATOR_DEPLOYED=$(extract_address "VrfCoord")
+VRF_COORDINATOR="${VRF_COORDINATOR_DEPLOYED:-$VRF_COORDINATOR}"
 
 MISSING=()
 for pair in \
@@ -126,6 +146,9 @@ echo "  LiquidationPair   $LIQUIDATION_PAIR"
 echo ""
 echo "下一步："
 echo "  1) ${ENV_FILLED:-手动把地址填入 frontend/.env.local 并设 NEXT_PUBLIC_CHAIN_ID=84532}"
-echo "  2) 本地 fork 联调：确认 frontend/src/lib/config/chains.ts 已临时覆盖 baseSepolia RPC 为 localhost"
-echo "  3) 重启 pnpm frontend:dev（NEXT_PUBLIC_* 在构建时内联，热更新不生效）"
-echo "  4) 按 docs/architecture/deployment.md 做小额冒烟：deposit -> withdraw roundtrip"
+echo "  2) 【必做】在 vrf.chain.link 把 RngRelay 加为订阅 consumer（或订阅 owner 调 addConsumer），"
+echo "     否则 requestDraw 会 revert InvalidConsumer"
+echo "  3) 校验接线：cast call \$POOL drawManager()==RngRelay、cast call \$RNG_RELAY subId()==$VRF_SUB_ID"
+echo "  4) 小额冒烟：deposit -> redeem roundtrip（详见 docs/architecture/deployment.md）"
+echo "  5) 开奖：设了 DRAW_PERIOD_OFFSET 时部署后即可 requestDraw，否则等 nextDrawStart（~24h）；"
+echo "     用 cast tx <回调交易> 验证 DrawFulfilled/DrawAwarded 事件"

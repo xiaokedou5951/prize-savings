@@ -207,19 +207,49 @@ cast call $BASE_USDC "balanceOf(address)(uint256)" $USER1 --rpc-url $RPC   # = 1
 
 ### 5.4 部署（stata 主路径，走非本地分支）
 
-因 fork 保持 `chainId = 84532`，`Deploy.s.sol` 的 `isLocal = false`，必须显式提供 `USDC_ADDRESS` 与收益源，否则脚本 revert（这正是要验证的非本地安全分支）。使用 `deploy-testnet.sh`，把 `BASE_SEPOLIA_RPC_URL` 指向**本地 fork**：
+因 fork 保持 `chainId = 84532`，`Deploy.s.sol` 的 `isLocal = false`，必须显式提供 `USDC_ADDRESS`、收益源 **与 VRF 配置**，否则脚本 revert（这正是要验证的非本地安全分支）。
+
+> ⚠️ fork 上的真实 VRF Coordinator 不会回调（fork 是本地链，无 Chainlink 预言机监听）。路径 C 必须**先在 fork 上部署一个 `VRFCoordinatorV2_5Mock`**，创建订阅并把 RngRelay 指向它，开奖时用 mock 的 `fulfillRandomWords` 手动触发回调（与路径 A 一致）。真实测试网（路径 D）才用官方 Coordinator。
+
+**先部署 VRF mock 到 fork（终端 2）**：
 
 ```bash
-# 终端 2
 export BASE_USDC=0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f
 
+# 部署 mock（构造参数同本地：baseFee=0, gasPrice=1e9, weiPerUnitLink=1e18）
+forge create @chainlink/contracts/src/v0.8/vrf/mocks/VRFCoordinatorV2_5Mock.sol:VRFCoordinatorV2_5Mock \
+  --root contracts --rpc-url $RPC --private-key $PK0 \
+  --constructor-args 0 1000000000 1000000000000000000
+# 记下输出的合约地址 → export VRF=<mock 地址>
+
+# 创建订阅，从 SubscriptionCreated 事件取 subId
+SUB_ID=$(cast send --rpc-url $RPC --private-key $PK0 --json $VRF "createSubscription()(uint256)" \
+  | python3 -c "import sys,json; print(json.load(sys.stdin)['logs'][0]['topics'][1])")
+# 注资（mock 用 ETH 原生支付）
+cast send --rpc-url $RPC --private-key $PK0 --value 10ether $VRF "fundSubscriptionWithNative(uint256)" $SUB_ID
+export VRF SUB_ID
+```
+
+> `VRF_KEY_HASH` 在 mock 上可任意非零值（mock 不校验）；`deploy-testnet.sh` 已内置 Base Sepolia 真实 keyHash 默认值，传不传均可。
+
+**再部署合约**：使用 `deploy-testnet.sh`，把 `BASE_SEPOLIA_RPC_URL` 指向**本地 fork**，并传入上一步的 mock VRF 与订阅：
+
+```bash
 BASE_SEPOLIA_RPC_URL=http://127.0.0.1:8545 \
 DEPLOYER_PRIVATE_KEY=$PK0 \
 USDC_ADDRESS=$BASE_USDC \
 YIELD_VAULT_ADDRESS=0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a \
+VRF_COORDINATOR=$VRF \
+VRF_SUB_ID=$SUB_ID \
   pnpm deploy:testnet
 # PRIZE_TOKEN_ADDRESS 留空 → 部署 MockERC20 奖币（奖币不在本金路径，测试网允许）
+# RngRelay 部署时已通过 env 注入 subId；无需再 setSubId（与本地路径不同）
+
+# 部署后：把 RngRelay 加为 mock 订阅的 consumer（mock 无权限校验，PK0 可直接调）
+cast send --rpc-url $RPC --private-key $PK0 $VRF "addConsumer(uint256,address)" $SUB_ID $RNG_RELAY
 ```
+
+> 若想让首笔 draw 部署后立即可开奖（省去 §5.7 的 warp），可在部署时额外传 `DRAW_PERIOD_OFFSET=$(( $(date +%s) - 86400 + 5 ))`。但注意首笔窗口在过去、无中奖者；路径 C 推荐保留 §5.7 的 warp 方式，以便在窗口内存款后验证中奖/领奖。
 
 预期输出 `YvType : stata` 与 9 个地址。`deploy-testnet.sh` **自动回填** `frontend/.env.local`（设 `NEXT_PUBLIC_CHAIN_ID=84532`、`NEXT_PUBLIC_RPC_URL` 为部署所用 RPC、9 个合约地址；保留原有的 WalletConnect projectId），无需手动复制：
 
@@ -391,13 +421,26 @@ cast call $YIELD "totalSupply()(uint256)" --rpc-url $RPC
 
 | 字段 | 内容 |
 |------|------|
-| 执行人 / 日期 | |
-| 路径 | A mock / B adapter / C fork-stata |
-| fork 区块号（路径 C） | `cast block-number --rpc-url $RPC` |
-| 代码版本（commit） | |
-| foundry 版本 / 浏览器 | |
-| 结果汇总 | VAULT __/4 · DRAW __/4 · INVARIANTS __/3 · LAZY __/2 |
-| 失败用例与现象 | |
+| 执行人 / 日期 | agent · 2026-11-29（P1-M0 真实测试网集成 · fork 预演） |
+| 路径 | C fork-stata（Base Sepolia fork，chainId 保持 84532；真实 USDC / StataToken / Aave Pool） |
+| fork 区块号（路径 C） | 65194593（fork anchor，RPC `https://base-sepolia-rpc.publicnode.com`） |
+| 代码版本（commit） | f45e749（含 P1-0：`DRAW_PERIOD_OFFSET` env、VRF coordinator 地址修正、`deploy-testnet.sh` 转发 VRF_*） |
+| foundry 版本 / 浏览器 | forge / cast 1.5.1-stable |
+| 结果汇总 | VAULT 2/4 · DRAW 4/4 · INVARIANTS 2/3\* · LAZY 0/2（说明见下） |
+| 失败用例与现象 | 🔴 **真实收益源取整导致零损失不变量瞬时破缺**（已知设计缺口，非本次改动引入）：无 buffer 时首笔存款后 `PrizeVault.totalAssets()=99,999,999 < totalSupply()=100,000,000`（差 1 单位），全额 `redeem` revert `ERC20: transfer amount exceeds balance`。根因：`convertToShares/Assets` 为恒等映射（`contracts/src/PrizeVault/PrizeVault.sol` L55-61），而真实 StataToken 存/取各向下取整 1 单位；`Invariants.t.sol` 用 `MockERC4626`（恒等、不取整）原未覆盖，现已由 `contracts/test/RoundingInvariants.t.sol` 用 `RoundingMockERC4626` 回归覆盖。**已验证缓解**：部署者向 vault 直接转账 2 USDC 做实 buffer（不 mint 份额）→ `totalAssets>=totalSupply` 恢复、被卡住的 100 USDC 全额赎回成功（`+100,000,000`）。现已自动化（`Deploy.s.sol` 部署末尾 `PRIZE_VAULT_BUFFER`，默认 5 USDC）并写入 `docs/architecture/deployment.md` runbook 步骤 6。本次未覆盖：清算 / 领奖 / 惰性计息（offset 首笔窗口在过去无中奖者，未 warp 收益）——留待真实链下一自然 draw 或独立回归。 |
+
+### 7.1 Base 主网 fork 预演（2026-11-30）
+
+在 Base 主网（chainId 8453）本地 fork 上做**零资金风险 dry-run**，验证测试网 fork 未能完全覆盖的四点，全部通过：
+
+1. **配置自洽**：`StataToken.asset() == USDC_ADDRESS ==` 原生 USDC `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`（测试网曾有桥接/原生 USDC 不匹配风险，主网无此问题）。
+2. **取整 bug 主网复现**：存 100 USDC → `totalSupply=100,000,000`、`totalAssets=99,999,998`（**delta=2**，主网 StataToken 比测试网多取整 1 单位），全额 `redeem` revert `ERC20: transfer amount exceeds balance`；资金未损失（原子回滚，USER1 余额不变）。
+3. **buffer 捐赠修复主网有效**：直接转 2 USDC 进 PrizeVault（普通 `transfer`，不调 `deposit`、不 mint 份额）→ `totalAssets=101,999,999 >= totalSupply`，全额赎回成功，本金 100 USDC 完整回收。
+4. **开奖机制**：`requestDraw` → `pendingRequestId` 0→1；fork 上部署的 mock `VRFCoordinatorV2_5Mock.fulfillRandomWords` 后，同一笔交易回执含 RngRelay `DrawFulfilled(requestId=1,drawId=1)` + PrizePool `DrawAwarded(drawId=1)`，两事件 data 中随机数完全一致，`pendingRequestId` 归零、`nextDrawStart` 精确 +86400。
+
+执行参数：收益源 `0x4EA71A20e655794051D1eE8b6e4A3269B13ccaCc`（Static Aave Base USDC），fork anchor block 64246422，RPC `https://base-mainnet.public.blastapi.io`（免费 archive RPC；drpc / pokt / publicnode 在存款路径的存储读突发下会 408 / 429 / 403，需 cache-warming 重试或换 archive 端点）。此为本地 dry-run，**未发生任何真实链上广播**；真实主网部署见 `docs/project-status.md` P3。
+
+> 后续落地：第 3 点的 buffer 播种现已由 `Deploy.s.sol` 在部署末尾自动完成（`PRIZE_VAULT_BUFFER`，默认 5 USDC，仅非 mock 收益源），不再需要手动 `cast send transfer`；该不变量缺口也已由 `contracts/test/RoundingInvariants.t.sol` 用 `RoundingMockERC4626` 在 CI 回归覆盖。
 
 ---
 
@@ -410,11 +453,14 @@ cast call $YIELD "totalSupply()(uint256)" --rpc-url $RPC
 | `anvil_impersonateAccount` 后 `transfer` 仍 revert | 若冒充的是合约，部分 ERC20 实现会校验 `msg.sender` 是否为合约本身——USDC（FiatToken）无此限制，应可直接转；若换其它代币失败，改用 `anvil_setStorageAt` |
 | `cast send --from $AAVE_POOL --unlocked` 报 `Out of gas: gas required exceeds allowance: 0` | 被冒充的 `AAVE_POOL` 地址在 fork 上 ETH 余额为 0，`--unlocked` 只免签名不免 gas → 先 `cast rpc anvil_setBalance $AAVE_POOL $(cast to-hex $(cast to-wei 1 ether)) --rpc-url $RPC` 充 ETH（注意参数是十六进制，`0x1000000000000000000` ≈ 4722 ETH 非 1 ETH；见 §5.3 步骤 2a） |
 | 路径 C 部署后 `YvType` 不是 `stata` | `USDC_ADDRESS` / `YIELD_VAULT_ADDRESS` 未透传到 `forge script` → 确认在运行 `pnpm deploy:testnet` 前已正确传参，或直接用 `forge script Deploy.s.sol` 显式传参 |
+| 路径 C 部署报「必须设置 `VRF_SUB_ID`」或 revert `DeployVrfConfigRequired` | fork 保持 84532 → `Deploy.s.sol` 走非本地分支，要求 `VRF_COORDINATOR` / `VRF_KEY_HASH` / `VRF_SUB_ID` 齐全。按 §5.4 先在 fork 部署 `VRFCoordinatorV2_5Mock`、创建订阅取 `SUB_ID`，再把 `VRF_COORDINATOR=$VRF VRF_SUB_ID=$SUB_ID` 传给 `pnpm deploy:testnet` |
+| 路径 C `requestDraw` 后 `pendingRequestId` 不归零 / 无回调 | fork 上真实 Coordinator 不会回调（无预言机监听）。确认 §5.4 已部署 mock 且 `NEXT_PUBLIC_VRF_COORDINATOR` = mock 地址，用 `cast send $VRF "fulfillRandomWords(uint256,address)" $REQ_ID $RNG_RELAY` 手动触发回调；若 `pendingRequestId` 仍不归零，检查是否已 `addConsumer` |
 | 路径 C 前端显示「奖池未部署或地址未配置」 | 两个叠加原因：① `getDeployment(84532)` 因 `DEPLOYMENTS` 无 84532 条目直接抛错；② 旧代码用动态 `process.env[key]` 读 env，浏览器端无法内联。已修复（`packages/contracts/src/deployments.ts`：未知链由 env 解析 + 静态字面量读 env）。确认 `.env.local` 9 个 `NEXT_PUBLIC_*` 地址非空、`NEXT_PUBLIC_CHAIN_ID=84532`，然后**重启 `pnpm frontend:dev`**（env 在构建时内联，热更新不生效） |
 | 路径 C `requestDraw` revert `RngRelayDrawNotReady` | 时间未到：`nextDrawStart() = 部署时间戳 + 1 天 × 期数` → 先 `evm_increaseTime` 再 `evm_mine` |
 | 路径 C warp 后 `liquidatableBalanceOf` 仍为 0 | **Aave 惰性计息**：`liquidityIndex` 仅在储备状态变更时推进 → 先 poke（任意 Aave supply/withdraw 交易）再读取 |
 | 路径 C poke 后 `liquidatableBalanceOf` 增长极小 | Aave 真实利率年化约 4–6%，30 天 1000 USDC 本金收益约 3–5 USDC，属正常；若需更大奖池可增大本金或 warp 更久 |
 | 路径 C 前端连不上 / 读写到真实测试网数据 | wagmi `baseSepolia` 默认 RPC 不是本地 → 检查 §5.4.1 的 `chains.ts` 临时覆盖是否生效，`NEXT_PUBLIC_CHAIN_ID` 是否为 84532 |
+| 路径 C 存款后 `totalAssets() < totalSupply()`，或全额 `redeem` revert `ERC20: transfer amount exceeds balance` | 真实收益源（StataToken）存/取向下取整约 1 单位，而 PrizeVault 的 `convertToShares/Assets` 是恒等映射 → 本金被低估、零损失不变量瞬时破缺。原 `Invariants.t.sol` 用 `MockERC4626`（不取整）未覆盖此场景，现已由 `contracts/test/RoundingInvariants.t.sol` 回归覆盖。处理：`Deploy.s.sol` 部署末尾已自动播种 buffer（`PRIZE_VAULT_BUFFER`，默认 5 USDC，直接转账不 mint 份额）；若设了 0 或 buffer 耗尽，手动向 PrizeVault **直接转账** 2–5 USDC 做实 buffer，再校验 `totalAssets() >= totalSupply()`。已在 fork 验证（2 USDC 即解开 100 USDC 全额赎回）。runbook 见 `docs/architecture/deployment.md` 步骤 6；根因/后续修复建议见上「失败用例与现象」。 |
 | 重启 anvil 后钱包交易 pending / nonce 报错 | 链重置但 MetaMask 保留旧状态 → 钱包「设置 → 高级 → 清除活动账户数据」 |
 | 前端 BigInt/构建类报错 | Next 16 下禁用 BigInt 字面量（`0n`），须用 `BigInt(...)`；属代码问题，出现即回归失败 |
 | 交易 revert 但无明确错误信息 / 需要定位 gas 消耗 | 用 `cast tx <hash>` 看原始交易（from/to/value/data/gasLimit），`cast receipt <hash>` 看执行结果（`status`、`gasUsed`、`logs`、合约地址等）。bare revert（如除零、溢出）`cast receipt` 不会显示 reason，需用 `cast call --from <from> <to> <sig> <args>` 重放模拟以获取 revert data。gas 异常高说明在深层调用才失败（如 StataToken → Aave `supply` 内部）；gas 极低说明前置校验就失败（如授权不足）。结合 `cast run <hash>` 可重放整笔交易并打印每一步 opcode/trace，定位具体 revert 指令 |
