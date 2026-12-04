@@ -1,6 +1,7 @@
 import { parseEventLogs } from "viem";
 import { rngRelayAbi, prizePoolAbi } from "@prize-savings/contracts";
 import { withRetry } from "./retry.js";
+import { log, warn } from "./logger.js";
 import type { KeeperConfig } from "./config.js";
 import type { Clients } from "./clients.js";
 
@@ -54,12 +55,12 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
       pendingSince = Date.now();
       stuckWarned = false;
       nextAtRequest = nextTs;
-      console.log(`[draw] requestId=${pending} in flight, waiting for VRF callback...`);
+      log(`[draw] requestId=${pending} in flight, waiting for VRF callback...`);
     } else if (pendingSince !== null) {
       const waited = Date.now() - pendingSince;
       if (waited > PENDING_STUCK_WARN_MS && !stuckWarned) {
         stuckWarned = true;
-        console.warn(
+        warn(
           `[draw] pending request ${pending} stuck for ${Math.round(waited / 1000)}s; ` +
             `VRF callback may have failed. Owner: check VRF subscription / setCallbackGasLimit / resetPendingRequest.`,
         );
@@ -71,9 +72,9 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
   // —— pending 由非零归零：判定成功 / 失败 ——
   if (lastPendingId !== 0n) {
     if (nextAtRequest !== null && nextTs > nextAtRequest) {
-      console.log(`[draw] request ${lastPendingId} fulfilled → pendingRequestId cleared, draw advanced`);
+      log(`[draw] request ${lastPendingId} fulfilled → pendingRequestId cleared, draw advanced`);
     } else {
-      console.warn(
+      warn(
         `[draw] WARNING: pending cleared but nextDrawStart unchanged (${nextTs}) — draw likely failed ` +
           `(DrawFailed). Check VRF callback gas / awardDraw.`,
       );
@@ -93,7 +94,7 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
     if (lastSeenNext !== nextTs) {
       lastSeenNext = nextTs;
       const inSecs = Number(nextTs - now);
-      console.log(`[draw] next draw due at ${nextTs} (in ${inSecs}s), not requesting yet`);
+      log(`[draw] next draw due at ${nextTs} (in ${inSecs}s), not requesting yet`);
     }
     return;
   }
@@ -101,7 +102,7 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
 
   // —— 到期 + dry-run ——
   if (config.dryRun) {
-    console.log(`[draw][dry-run] would requestDraw now=${now} nextDrawStart=${nextTs}`);
+    log(`[draw][dry-run] would requestDraw now=${now} nextDrawStart=${nextTs}`);
     return;
   }
 
@@ -111,7 +112,7 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
   );
   const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
   const decoded = parseEventLogs({ abi: rngRelayAbi, logs: receipt.logs });
-  const req = decoded.find((log) => log.eventName === "DrawRequested");
+  const req = decoded.find((evt) => evt.eventName === "DrawRequested");
   const requestId = req ? (req.args as { requestId: bigint }).requestId : null;
-  console.log(`[draw] requestDraw OK tx=${hash}` + (requestId !== null ? ` requestId=${requestId}` : ""));
+  log(`[draw] requestDraw OK tx=${hash}` + (requestId !== null ? ` requestId=${requestId}` : ""));
 }

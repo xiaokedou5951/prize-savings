@@ -1,3 +1,5 @@
+import { warn } from "./logger.js";
+
 export interface RetryOptions {
   attempts?: number;
   baseDelayMs?: number;
@@ -23,7 +25,7 @@ export async function withRetry<T>(fn: () => Promise<T>, opts: RetryOptions = {}
       lastErr = err;
       if (i === attempts - 1) break;
       const delay = Math.min(baseDelayMs * 2 ** i, maxDelayMs);
-      console.warn(`[retry] attempt ${i + 1}/${attempts} failed, retrying in ${delay}ms:`, err);
+      warn(`[retry] attempt ${i + 1}/${attempts} failed, retrying in ${delay}ms:`, err);
       await sleep(delay);
     }
   }

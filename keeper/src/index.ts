@@ -4,6 +4,7 @@ import { createClients } from "./clients.js";
 import { runDrawTick } from "./draw.js";
 import { runLiquidationTick } from "./liquidation.js";
 import { withRetry } from "./retry.js";
+import { log, error } from "./logger.js";
 
 const RECEIPT_DRAIN_MS = 3_000;
 
@@ -18,7 +19,7 @@ async function runGuarded(name: string, fn: () => Promise<void>): Promise<void> 
     const sig = (err instanceof Error ? err.message : String(err)).slice(0, 160);
     if (lastErrorSig.get(name) !== sig) {
       lastErrorSig.set(name, sig);
-      console.error(`[keeper] ${name} tick error:`, sig);
+      error(`[keeper] ${name} tick error:`, sig);
     }
   }
 }
@@ -27,7 +28,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
   const clients = await createClients(config.rpcUrl, config.privateKey);
 
-  console.log(
+  log(
     `[keeper] boot chainId=${clients.chainId} keeper=${clients.keeperAddress} ` +
       `prizePool=${clients.deployment.prizePool} rngRelay=${clients.deployment.rngRelay} ` +
       `liquidationPair=${clients.deployment.liquidationPair} ` +
@@ -42,7 +43,7 @@ async function main(): Promise<void> {
       functionName: "nextDrawStart",
     }),
   )
-    .then((next) => console.log(`[draw] nextDrawStart=${next} (chain epoch seconds)`))
+    .then((next) => log(`[draw] nextDrawStart=${next} (chain epoch seconds)`))
     .catch(() => {});
 
   let inFlight = false;
@@ -70,7 +71,7 @@ async function main(): Promise<void> {
   const shutdown = async (signal: string): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`[keeper] received ${signal}, draining in-flight tick...`);
+    log(`[keeper] received ${signal}, draining in-flight tick...`);
     clearInterval(interval);
     if (currentTick) {
       // 给当前 tick 一个很短的收尾窗口：若它在提交 writeContract，尽量让广播落盘。
@@ -78,7 +79,7 @@ async function main(): Promise<void> {
       // 阻塞 130s 会被容器编排器的 SIGKILL（通常 10–30s）打断，反而不优雅。
       await Promise.race([currentTick, new Promise<void>((resolve) => setTimeout(resolve, RECEIPT_DRAIN_MS))]);
     }
-    console.log("[keeper] stopped");
+    log("[keeper] stopped");
     process.exit(0);
   };
 
@@ -87,6 +88,6 @@ async function main(): Promise<void> {
 }
 
 main().catch((err) => {
-  console.error("[keeper] fatal startup error:", err instanceof Error ? err.message : err);
+  error("[keeper] fatal startup error:", err instanceof Error ? err.message : err);
   process.exit(1);
 });

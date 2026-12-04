@@ -1,6 +1,7 @@
 import { parseEventLogs } from "viem";
 import { liquidationPairAbi, erc20Abi } from "@prize-savings/contracts";
 import { withRetry } from "./retry.js";
+import { log, warn } from "./logger.js";
 import type { KeeperConfig } from "./config.js";
 import type { Clients } from "./clients.js";
 
@@ -76,7 +77,7 @@ export async function runLiquidationTick(ctx: LiquidationContext): Promise<void>
 
   // dry-run 必须 100% 只读：approve 与 swap 都跳过。
   if (config.dryRun) {
-    console.log(
+    log(
       `[liquidation][dry-run] available=${available} amountOut=${amountOut} amountIn=${amountIn} ` +
         `prizeBalance=${balance} allowance=${allowance} sufficient=${balance >= amountIn}`,
     );
@@ -84,7 +85,7 @@ export async function runLiquidationTick(ctx: LiquidationContext): Promise<void>
   }
 
   if (balance < amountIn) {
-    console.warn(
+    warn(
       `[liquidation] prize token balance ${balance} < required amountIn ${amountIn}; skipping. ` +
         `Fund keeper wallet ${keeperAddress} with prize token.`,
     );
@@ -102,7 +103,7 @@ export async function runLiquidationTick(ctx: LiquidationContext): Promise<void>
       }),
     );
     await publicClient.waitForTransactionReceipt({ hash: approveHash, timeout: RECEIPT_TIMEOUT_MS });
-    console.log(`[liquidation] approved ${approveAmount} prize to pair (tx ${approveHash})`);
+    log(`[liquidation] approved ${approveAmount} prize to pair (tx ${approveHash})`);
   }
 
   const swapHash = await withRetry(() =>
@@ -116,15 +117,15 @@ export async function runLiquidationTick(ctx: LiquidationContext): Promise<void>
   const receipt = await publicClient.waitForTransactionReceipt({ hash: swapHash, timeout: RECEIPT_TIMEOUT_MS });
 
   const decoded = parseEventLogs({ abi: liquidationPairAbi, logs: receipt.logs });
-  const event = decoded.find((log) => log.eventName === "Liquidation");
+  const event = decoded.find((evt) => evt.eventName === "Liquidation");
   if (event) {
     const args = event.args as { amountIn: bigint; amountOut: bigint };
-    console.log(
+    log(
       `[liquidation] OK tx=${swapHash} actualAmountIn=${args.amountIn} actualAmountOut=${args.amountOut} ` +
         `(requested amountOut=${amountOut})`,
     );
   } else {
     // 合约在 available==0 时返回 0 且不发事件——此处理论上不会触发（前面已短路），但保留兜底日志。
-    console.log(`[liquidation] tx=${swapHash} mined but no Liquidation event (amountOut may have clamped to 0)`);
+    log(`[liquidation] tx=${swapHash} mined but no Liquidation event (amountOut may have clamped to 0)`);
   }
 }
