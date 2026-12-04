@@ -442,6 +442,27 @@ cast call $YIELD "totalSupply()(uint256)" --rpc-url $RPC
 
 > 后续落地：第 3 点的 buffer 播种现已由 `Deploy.s.sol` 在部署末尾自动完成（`PRIZE_VAULT_BUFFER`，默认 5 USDC，仅非 mock 收益源），不再需要手动 `cast send transfer`；该不变量缺口也已由 `contracts/test/RoundingInvariants.t.sol` 用 `RoundingMockERC4626` 在 CI 回归覆盖。
 
+### 7.2 路径 D：真实 Base Sepolia 部署与开奖（2026-12-02，P1 落地）
+
+在 Base Sepolia（chainId 84532）真实链上完成 M0 合约部署，并触发真实 Chainlink VRF v2.5 回调开奖。对应 [project-status.md](../project-status.md) P1-1 / P1-2 / P1-3，关闭缺口 G3。
+
+| 字段 | 内容 |
+|------|------|
+| 执行人 / 日期 | user · 2026-12-02（P1-M0 真实测试网集成 · Phase 2 真实广播） |
+| 路径 | D 真实 Base Sepolia（chainId 84532；官方 VRF Coordinator v2.5 + native 支付） |
+| 代码版本（commit） | `cc7993e`（0.4.6：`DRAW_PERIOD_OFFSET` 开关 + VRF coordinator 地址修正 + 部署脚本转发 `VRF_*` + `RoundingInvariants` 回归） |
+| 收益源 / `YvType` | stata（StataToken `0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a`，asset==USDC） |
+| 部署地址 | USDC `0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f` · PrizeToken `0xE76019C7A9e10081f0b4E9069cCD6c76Df3b10Fe` · TwabController `0x9766dfA8bd7A0C8df6D43E9e2CFF46642DC2E2d9` · PrizePool `0xE298cbEF9a06C49d0d56b639D200F9457f604612` · RngRelay `0xe989F59B8884dE3E4D6D95121675074734Aa971e` · PrizeVault `0xfE07F79A8BB3881b9DC06Ae46b508624a31013EB` · LiquidationPair `0x8Cc88e85ca6196c6cef44C2Efa4298fb929B34d8` · VrfCoordinator `0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE` |
+| VRF 配置 | coordinator `0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE`（链上有代码，官方有效）· keyHash `0x9e1344a1247c8a1785d0a4681a27152bffdb43666ae5bf7d14d24a5efd44bf71`（30 gwei）· native payment（测试 ETH 注资）· `RngRelay.subId()` 与订阅一致，consumer 已注册 |
+| 首笔开奖开关 | `DRAW_PERIOD_OFFSET` 设为 `now − 1day + δ` → 部署后 `nextDrawStart() <= now`，立即可请求开奖（首笔 TWAB 窗口在过去，仅验开奖机制，见下） |
+| 接线校验（链上 `cast call`） | `PrizePool.drawManager() == RngRelay` ✓ · `RngRelay.keyHash()` 正确 ✓ · `RngRelay.pendingRequestId()` 回调后归零 `0` ✓ |
+| 不变量抽检（链上） | 零损失 `totalAssets() >= totalSupply()`（0/0，部署后无存款，成立）✓ · 份额守恒 `TwabController.totalSupply() == PrizeVault.totalSupply()`（0/0）✓ |
+| `requestDraw` tx | `0x233b825ebaf48c5331d5acc542f466679b188c1acb7027ba8e5046335bffaaf9`（block 66420236，status 0x1）→ receipt 含 RngRelay `DrawRequested(requestId=0xd937d19f62eea0343f9ee57f684cb33eba80ed89d9168474bd87da9971241c08)` |
+| VRF 回调 tx | `0xf1ac165fb1d91144e09b9f24b6a2070132b1a1e748b57ca3f5c4f3cc9cf8661e`（block 66420245，status 0x1，gasUsed 223504）→ 同一 receipt 含：RngRelay `DrawFulfilled(requestId=0xd937…, drawId=1, randomNumber=0xf2be9c84518ad94c530164f7725acf16aee43d8af927a740415d7f3478eb5ad2)` + PrizePool `DrawAwarded(drawId=1, winningRandomNumber=0xf2be…, drawAmount=0)`；两事件随机数完全一致 |
+| 结果汇总 | DEPLOY ✓ · WIRING ✓ · REQUEST ✓ · **真实 VRF 回调 ✓** · drawId 0→1 ✓ · 首笔 `drawAmount=0`（预期，窗口在过去无中奖者） |
+
+> 说明：首笔 offset 开奖只验证**开奖机制**（`requestDraw` → 真实 VRF 回调 → `DrawFulfilled`/`DrawAwarded` + drawId 递增 + 在途清零），**不验证中奖/领奖**——首笔 TWAB 窗口 `[offset, offset+1day]` 在部署前，部署后新存款不在窗口内（见 [P1 计划 §1.2](../../.trae/documents/P1-testnet-integration_plan.md)）。中奖与领奖验证留待下一自然 draw（部署后 ~24h，窗口覆盖部署后存款）或独立 fork warp 回归；路径 C/A 已在 mock 上覆盖中奖/领奖全链路。
+
 ---
 
 ## 8. 常见问题

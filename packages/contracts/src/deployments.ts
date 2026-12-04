@@ -20,9 +20,11 @@ export interface Deployment {
  *   4 PrizePool / 5 VRFCoordinatorV2_5Mock / 6 RngRelay /
  *   7 PrizeVault / 8 LiquidationPair
  *
- * 未在 map 中登记的链（如 84532 Base Sepolia / 本地 fork）完全由 NEXT_PUBLIC_*
- * 环境变量提供地址。env 用静态字面量访问（process.env.NEXT_PUBLIC_FOO），
- * Next.js 可在浏览器端内联；动态 process.env[key] 不会被内联。
+ * 未在 map 中登记的链完全由 NEXT_PUBLIC_* 环境变量提供地址。env 用静态
+ * 字面量访问（process.env.NEXT_PUBLIC_FOO），Next.js 可在浏览器端内联；
+ * 动态 process.env[key] 不会被内联。
+ *
+ * 84532（Base Sepolia）已于 2026-12-02 真实部署并回填（P1-3），见下方。
  */
 export const DEPLOYMENTS: Record<number, Deployment> = {
   31337: {
@@ -36,6 +38,18 @@ export const DEPLOYMENTS: Record<number, Deployment> = {
     vrfCoordinator: "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
     prizeVault: "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
     liquidationPair: "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+  },
+  84532: {
+    chainId: 84532,
+    usdc: "0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f",
+    prizeToken: "0xE76019C7A9e10081f0b4E9069cCD6c76Df3b10Fe",
+    yieldVault: "0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a",
+    twabController: "0x9766dfA8bd7A0C8df6D43E9e2CFF46642DC2E2d9",
+    prizePool: "0xE298cbEF9a06C49d0d56b639D200F9457f604612",
+    rngRelay: "0xe989F59B8884dE3E4D6D95121675074734Aa971e",
+    vrfCoordinator: "0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE",
+    prizeVault: "0xfE07F79A8BB3881b9DC06Ae46b508624a31013EB",
+    liquidationPair: "0x8Cc88e85ca6196c6cef44C2Efa4298fb929B34d8",
   },
 };
 
@@ -62,7 +76,7 @@ function envDeployment(): Partial<Deployment> {
 /**
  * 解析当前链的部署地址：
  * - 已知链（DEPLOYMENTS 中有登记）：env 覆盖优先，缺省回落 map 值。
- * - 未知链（如 84532）：完全由 env 提供，缺任意字段则抛错（前端 catch 后显示「未配置」）。
+ * - 未知链（map 中无登记）：完全由 env 提供，缺任意字段则抛错（前端 catch 后显示「未配置」）。
  */
 export function getDeployment(chainId: number): Deployment {
   const base = DEPLOYMENTS[chainId];

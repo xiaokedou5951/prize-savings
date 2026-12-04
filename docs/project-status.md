@@ -1,6 +1,6 @@
 # Prize Savings 项目状态快照
 
-> 快照时间：2026-11-19 · 对应 commit：`f35e08e`（main 分支，版本 0.4.4，建立 CI 流水线，含 P0-1/P0-2）
+> 快照时间：2026-12-02 · 对应 commit：`cc7993e`（main 分支，版本 0.4.6，P1 测试网落地：Base Sepolia 真实部署 + 真实 VRF v2.5 回调开奖，关闭缺口 G3）
 > 本文件是**时间点快照**，记录项目当前完成度、验证硬证据、已知缺口与下一步规划，便于后续参考与交接。它不替代活文档：系统架构见 [architecture/overview.md](./architecture/overview.md)，冻结设计见 [prd/prize-savings-lottery-design.md](./prd/prize-savings-lottery-design.md)。
 
 ---
@@ -33,9 +33,10 @@
 
 | 验证项 | 命令 | 结果 |
 |--------|------|------|
-| 合约编译 + 测试 | `forge test --root contracts` | **58 passed / 0 failed / 1 skipped**（13 个 test suite；`ForkStataYield` 因无 `BASE_RPC_URL` 预期 skip） |
-| 前端生产构建 | `pnpm frontend:build` | ✅ Next 16.3.6（Turbopack）编译通过，TypeScript 严格检查通过，7 个页面生成（含 `/`、`/vault`、`/prizes`、`/account`、`/draw/[drawId]`） |
-| CI 流水线 | `.github/workflows/ci.yml`（push/PR 触发） | ✅ 三 job 并行：contracts（`forge fmt --check` + build + test + ABI 生成物无 diff）/ frontend:build / keeper:build；干净环境复验 58 passed / 0 failed / 1 skipped |
+| 合约编译 + 测试 | `forge test --root contracts` | **61 passed / 0 failed / 1 skipped**（14 个 test suite；`ForkStataYield` 因无 `BASE_RPC_URL` 预期 skip） |
+| 前端生产构建 | `pnpm frontend:build` | ✅ Next 16.3.6（Turbopack）编译通过，TypeScript 严格检查通过，7 个页面生成（含 `/`、`/vault`、`/prizes`、`/account`、`/draw/[drawId]`）；`DEPLOYMENTS[84532]` 解析通过 |
+| CI 流水线 | `.github/workflows/ci.yml`（push/PR 触发） | ✅ 三 job 并行：contracts（`forge fmt --check` + build + test + ABI 生成物无 diff）/ frontend:build / keeper:build；干净环境复验 61 passed / 0 failed / 1 skipped |
+| Base Sepolia 真实部署 + VRF 开奖 | 链上 `cast`/receipt 核验（2026-12-02） | ✅ 9 合约部署（YvType=stata）；`drawManager()==RngRelay`、`pendingRequestId()==0`；`requestDraw`（`0x233b…`）含 `DrawRequested`，VRF 回调（`0xf1ac…`）同一 receipt 含 `DrawFulfilled(drawId=1)`+`DrawAwarded(drawId=1, drawAmount=0)`，随机数一致；零损失/份额守恒成立。详见 [manual-e2e §7.2](./testing/manual-e2e-v2.1.md)；SSOT 已回填 `DEPLOYMENTS[84532]` |
 
 合约测试套件明细（来自 `forge test` 实跑输出）：
 
@@ -49,6 +50,7 @@
 | `AaveYieldVault.t.sol` | 7 | 适配器 roundtrip、计息均摊、通胀攻击防护、市场校验 |
 | `Invariants.t.sol` | 2 | fuzz（256 runs/用例）：零损失 + 份额守恒 |
 | `InvariantsHandler.t.sol` | 6 | handler 状态机 fuzz（256 runs/用例）：3 条不变量 × Simple/Observation 两种 TWAB 实现，含 TWAB 历史只读（已 mutator 校验非空） |
+| `RoundingInvariants.t.sol` | 3 | 真实收益源（StataToken）存/取向下取整导致零损失瞬时破缺的回归（`RoundingMockERC4626`）；`Deploy.s.sol` 自动播种 buffer 缓解，主网 fork 复现 delta=2 并验证修复 |
 | 其余（SimpleTwab / PrizeVault / TwabControllerBehavior 等） | 13 | 单测行为覆盖 |
 
 ---
@@ -86,7 +88,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 
 共享 SDK `@prize-savings/contracts`：导出 6 个 ABI 常量（含 `rngRelayAbi`）与 `DEPLOYMENTS` / `getDeployment(chainId)` 地址 SSOT。前端以 TS 源码直编消费（`transpilePackages`）。ABI 由 `pnpm contracts:abis` 从合约产物单向生成，禁止业务代码手写 ABI。详见 [architecture/module-contracts.md](./architecture/module-contracts.md)。
 
-`DEPLOYMENTS` 仅登记了 31337（anvil 确定性地址）；84532（Base Sepolia）留待首次真实部署后回填，未登记时由 `NEXT_PUBLIC_*` 环境变量解析。
+`DEPLOYMENTS` 已登记 31337（anvil 确定性地址）与 **84532（Base Sepolia，2026-12-02 真实部署回填）**；未登记的链由 `NEXT_PUBLIC_*` 环境变量解析。
 
 ### 3.4 keeper
 
@@ -130,7 +132,8 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 | 0.4.1 | `d5ff32f` | RngRelay 合约集成 Chainlink VRF v2.5 随机数开奖 |
 | 0.4.2 | `5129e5d` | 添加项目状态快照文档并更新 README 链接 |
 | **0.4.3** | **`0d8d896`** | 新增 handler 状态机不变量 fuzz 测试（P0-1）并更新相关配置文档 |
-| **0.4.4** | **`f35e08e`** | 建立 CI 流水线（P0-3）：`.github/workflows/ci.yml` 三 job（contracts fmt/build/test/ABI diff + frontend:build + keeper:build）；`contracts/install-deps.sh` 钉住依赖（chainlink-evm tag `contracts-v1.5.0`，`chainlink=` 前缀装到 `lib/chainlink/` 与 remappings 对齐）；foundry 工具链钉 `1.5.1` 保证 CI 与本地跑同一套 58 测试；更新项目状态文档（当前最新） |
+| **0.4.4** | **`f35e08e`** | 建立 CI 流水线（P0-3）：`.github/workflows/ci.yml` 三 job（contracts fmt/build/test/ABI diff + frontend:build + keeper:build）；`contracts/install-deps.sh` 钉住依赖（chainlink-evm tag `contracts-v1.5.0`，`chainlink=` 前缀装到 `lib/chainlink/` 与 remappings 对齐）；foundry 工具链钉 `1.5.1` 保证 CI 与本地跑同一套测试 |
+| **0.4.6** | **`cc7993e`** | P1 测试网落地：修 VRF Coordinator 陈旧地址为官方有效 `0x5C210e…`、加 `DRAW_PERIOD_OFFSET` 首笔立即开奖开关、修部署脚本 VRF env 转发与路径 C 文档回归；新增 `RoundingInvariants.t.sol`（`RoundingMockERC4626`）回归真实收益源取整导致的零损失瞬时破缺，`Deploy.s.sol` 自动播种 buffer（默认 5 USDC）缓解；本地 fork 预演通过（路径 C 11-29 + 主网 dry-run 11-30）；Base Sepolia 真实部署 + 真实 VRF v2.5 回调开奖验证通过；回填 `DEPLOYMENTS[84532]`（当前最新） |
 
 分支：`main`（当前）、`v0.2.6`、`v0.3.2`。
 
@@ -156,7 +159,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 |------|------|--------|------|
 | **G1** | 不变量 3（TWAB 只读追溯）无自动化 fuzz | ✅ 已修复（P0-1） | 新增 [InvariantsHandler.t.sol](../contracts/test/InvariantsHandler.t.sol) handler 状态机 fuzz：3 条不变量 × Simple/Observation 双实现各 256 runs，已 mutator 校验非空；[contracts/ARCHITECTURE.md](../contracts/ARCHITECTURE.md) "待补"已更新 |
 | **G2** | keeper 未实现 | 🔴 高 | 测试网无人值守则不会自动开奖/清算，"测试网运行"不成立 |
-| **G3** | M0 集成"测试网运行"无落地证据 | 🔴 高 | 路径 D（真实 Base Sepolia）只有 runbook；`DEPLOYMENTS[84532]` 未回填；[manual-e2e 执行记录表](./testing/manual-e2e-v2.1.md) 为空；真实 VRF 回调未验证 |
+| **G3** | M0 集成"测试网运行"无落地证据 | ✅ 已修复（P1） | Base Sepolia 真实部署 9 合约（YvType=stata）+ 真实 VRF v2.5 回调开奖验证通过（`DrawFulfilled`/`DrawAwarded`，drawId 0→1）；`DEPLOYMENTS[84532]` 已回填；执行记录见 [manual-e2e §7.2](./testing/manual-e2e-v2.1.md) |
 | **G4** | subgraph 未实现 | 🟠 中高 | 前端历史数据靠 `getContractEvents`，仅 anvil 可用；测试网/主网必然再撞 eth_getLogs 区块范围限制（0.3.2.2 已修过一次） |
 | **G5** | 无 CI | ✅ 已修复（P0-3） | [.github/workflows/ci.yml](../.github/workflows/ci.yml) 三 job 覆盖 contracts/frontend/keeper 防回归；[contracts/install-deps.sh](../contracts/install-deps.sh) 钉住依赖版本解决干净检出无法编译；"PR 必须全绿"的分支保护需在 GitHub 仓库后台手动开启 |
 | **G6** | 文档漂移 | ✅ 已修复（P0-2） | [overview.md](./architecture/overview.md) 已更新为 VRF 已集成 + 收益源三档回退；[docs/README.md](./README.md) ADR 索引已含 ADR-0005；全仓 grep 无"不做 VRF"残留矛盾 |
@@ -166,7 +169,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 
 ## 7. 下一步规划（P0–P3）
 
-对照 PRD 第 11 节里程碑，当前处于 **M0 收尾阶段**。
+对照 PRD 第 11 节里程碑，**M0 已完成**（P0 安全加固 + P1 测试网落地均已落地，缺口 G1/G3/G5/G6 关闭）；当前进入 **P2 自动化补全（keeper + subgraph）** 阶段，为 M1 审计上线做准备。
 
 ### P0 · M0 安全加固与文档对齐（1–2 天，本地，无外部依赖）
 
@@ -176,13 +179,13 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 | ✅ P0-2 | 修正文档漂移 | 已完成：[overview.md](./architecture/overview.md) 更新为 VRF 已集成 + 收益源三档回退；[docs/README.md](./README.md) ADR 索引已含 ADR-0005；grep 全仓无"不做 VRF"残留矛盾 |
 | ✅ P0-3 | 建立 CI 流水线 | 已完成：`.github/workflows/ci.yml` 三 job（contracts fmt/build/test/ABI diff + frontend:build + keeper:build）；`contracts/install-deps.sh` 钉住依赖（chainlink-evm 仓库修正）；干净环境复验 58 passed / 1 skipped；分支保护需仓库后台开启 |
 
-### P1 · M0 集成落地——真实测试网跑通（1 天，需测试网资源）
+### P1 · M0 集成落地——真实测试网跑通（1 天，需测试网资源）✅ 已完成（2026-12-02）
 
 | # | 任务 | 验收标准 |
 |---|------|----------|
-| P1-1 | Base Sepolia 真实部署 + 冒烟 | 按 [deployment.md runbook](./architecture/deployment.md) 部署；VRF 订阅创建+注资+RngRelay 加 consumer；`cast call` 验证 `drawManager()==RngRelay`、`totalAssets()>=totalSupply()`；小额 deposit→redeem roundtrip 成功 |
-| P1-2 | 真实 VRF 开奖验证 | 到点后 `requestDraw`，等待真实 VRF 回调（~1–2 分钟），确认 `DrawFulfilled` 事件与 `_drawId` 递增；填写 manual-e2e 执行记录表 |
-| P1-3 | 回填测试网 SSOT（可选） | 把 84532 地址提交到 `DEPLOYMENTS[84532]`，团队共享 |
+| ✅ P1-1 | Base Sepolia 真实部署 + 冒烟 | 已完成：9 合约部署（YvType=stata）；VRF 订阅注资 + RngRelay 加 consumer；`cast call` 验证 `drawManager()==RngRelay`、`pendingRequestId()==0`、零损失/份额守恒成立 |
+| ✅ P1-2 | 真实 VRF 开奖验证 | 已完成：`requestDraw`（`0x233b…`）→ 真实 VRF 回调（`0xf1ac…`），同一 receipt 含 `DrawFulfilled`+`DrawAwarded`，drawId 0→1、随机数一致；首笔 `drawAmount=0`（预期，offset 窗口在过去）；记录见 [manual-e2e §7.2](./testing/manual-e2e-v2.1.md) |
+| ✅ P1-3 | 回填测试网 SSOT | 已完成：84532 真实地址已写入 [deployments.ts](../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[84532]`，`frontend:build` 解析通过 |
 
 ### P2 · 自动化补全——keeper + subgraph（3–5 天，M0→M1 桥梁）
 
