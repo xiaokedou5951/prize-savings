@@ -150,6 +150,7 @@ VRF_SUB_ID=<VRF subscription id> \
    校验 `totalAssets() >= totalSupply()` 成立。5 USDC ≈ 5e6 单位可吸收约百万级存取的取整尘，后续收益入账会持续增厚 buffer。已在 Base Sepolia fork 验证（2 USDC 解开被卡住的 100 USDC 全额赎回）；Base 主网 fork 同样复现（主网 StataToken 存/取共向下取整 2 单位，存 100 USDC 后 `totalAssets=99,999,998`，2 USDC buffer 后全额赎回成功）。CI 复现：[`contracts/test/RoundingInvariants.t.sol`](../../contracts/test/RoundingInvariants.t.sol) 用会舍入的 `RoundingMockERC4626` 覆盖该不变量。根因与测试覆盖缺口见 `docs/testing/manual-e2e-v2.1.md` §8 FAQ。
 7. **冒烟**：对 PrizeVault 小额 `deposit` → `redeem` roundtrip（**先完成步骤 6 的 buffer 播种**）；`cast call` 验证 `PrizeVault.totalAssets() >= totalSupply()`（零损失）与 `TwabController.totalSupply() == PrizeVault.totalSupply()`（份额守恒）。
 8. **开奖冒烟**：
+   - **keeper 自动化**：P2-2 起 `requestDraw` 与 VRF 回调监控由 keeper 自动完成（`pnpm keeper:start`）；本节手工命令仅用于调试边界或 keeper 离线兜底。
    - 若部署时设了 `DRAW_PERIOD_OFFSET`（过去时间），部署后 `nextDrawStart() <= now`，立即可请求；否则需等到 `cast call $PRIZE_POOL "nextDrawStart()(uint32)"` 对应的时间戳（默认部署后 ~24h，真实链无法 warp）。
    - `cast send $RNG_RELAY "requestDraw()"`，**`pendingRequestId` 非零期间勿重复请求**（会 revert `RngRelayRequestInFlight`）。
    - 等待 VRF 回调（Base Sepolia 约 1-2 分钟：3 确认 + Chainlink 处理）。轮询 `cast call $RNG_RELAY "pendingRequestId()(uint256)"` 归零即回调完成。
@@ -185,7 +186,7 @@ VRF_SUB_ID=<VRF subscription id> \
 | `PRIVATE_KEY` | 是 | 清算机器人签名密钥（0x 前缀 32 字节 hex）；对应地址需持有 gas（ETH）与奖币；清算与开奖均无许可，**无需** `setDrawManager` 授权 |
 | `LIQUIDATION_POLL_INTERVAL_MS` | 否 | 轮询间隔毫秒，默认 `15000` |
 | `LIQUIDATION_MAX_AMOUNT_OUT` | 否 | 单次清算上限（raw tokenOut 单位，字符串）；不设 = 全额清算 |
-| `LIQUIDATION_DRY_RUN` | 否 | `true` 时只读：打印清算意图，不发 `approve` / `swap` 交易；首次上线 / 换链必跑 |
+| `LIQUIDATION_DRY_RUN` | 否 | `true` 时只读：跳过所有写交易（清算 `approve`/`swap` + 开奖 `requestDraw`），仅打印意图；首次上线 / 换链必跑 |
 
 ### 合约脚本与测试（forge 环境变量）
 
@@ -216,7 +217,7 @@ VRF_SUB_ID=<VRF subscription id> \
 
 ## keeper 运行（runbook）
 
-keeper 是常驻 Node 进程，运行时走 [tsx](https://github.com/privatenumber/tsx)（SDK `main` 指向 TS 源码、`node` 无法直接加载 `.ts`；CI 的 `pnpm keeper:build` 是 `tsc --noEmit` 纯类型门，不产出运行时产物）。**P2-1 已实现收益清算循环**；到期开奖循环待 P2-2（当前 draw 到期仍需手工 `cast send $RNG_RELAY "requestDraw()"`，见上节「开奖冒烟」）。模块细节见 [keeper/ARCHITECTURE.md](../../keeper/ARCHITECTURE.md)。
+keeper 是常驻 Node 进程，运行时走 [tsx](https://github.com/privatenumber/tsx)（SDK `main` 指向 TS 源码、`node` 无法直接加载 `.ts`；CI 的 `pnpm keeper:build` 是 `tsc --noEmit` 纯类型门，不产出运行时产物）。**P2-1 收益清算循环 + P2-2 到期开奖循环均已实现**：draw 到期自动调无许可的 `requestDraw` 并监控 VRF 回调（见下）；手工 `cast` 仅用于调试或 keeper 离线兜底（见上节「开奖冒烟」）。模块细节见 [keeper/ARCHITECTURE.md](../../keeper/ARCHITECTURE.md)。
 
 开奖流程为 `RngRelay.requestDraw()` → VRF 回调 → `PrizePool.awardDraw()`，keeper 只需在 draw 到期时调用无许可的 `requestDraw`（[ADR-0003](../decisions/ADR-0003-keeper-injected-rng-over-pfda.md) 已废弃），不生成也不注入随机数。
 
@@ -300,6 +301,7 @@ M0 无 Dockerfile，以常驻进程方式运行（任选其一）：
 
 ### 已知限制（M0）
 
-- 开奖循环未实现（P2-2）：draw 到期仍需手工或外部调度 `requestDraw`。
+- 单实例 + 串行：M0 单 keeper 进程；draw 与清算同 tick 串行（draw 在前），draw 的 receipt 等待（最长 120s）会延迟该 tick 的清算。多实例重复请求会 revert `RngRelayRequestInFlight`（被捕获，不双重开奖）。
+- DrawFailed 重试：回调中 `awardDraw` revert 时 keeper 检测到 `nextDrawStart` 未推进并告警，但仍每轮重试 `requestDraw`（M0 无退避，可能持续消耗 VRF 订阅 ETH），主网上线前评估加退避。
 - 无 gas fee bump：mempool 卡死的交易 120s 超时后释放 in-flight 锁，下一 tick 可能拿到相同 nonce 继续 pending（无 bump）。测试网低拥堵可接受，主网上线前需补（见 [keeper/ARCHITECTURE.md](../../keeper/ARCHITECTURE.md)「落地约束」）。
 - 无单元测试框架：清算链上语义由 `contracts/test/LiquidationPair.t.sol` 覆盖；keeper 侧靠 `tsc` + 运行时冒烟（见上节本地联调）。

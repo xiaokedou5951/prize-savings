@@ -4,12 +4,12 @@
 
 **实现状态**：
 - ✅ **收益清算循环（P2-1，已实现）**：见 [src/liquidation.ts](src/liquidation.ts) + runner [src/index.ts](src/index.ts)。
-- ⏳ **到期开奖循环（P2-2，未实现）**：runner 已预留 `runDrawTick` 槽位（TODO 注释），尚未编码。
+- ✅ **到期开奖循环（P2-2，已实现）**：见 [src/draw.ts](src/draw.ts) + runner [src/index.ts](src/index.ts)。
 
 ## 职责（两个循环动作）
 
 1. **收益清算（无许可，已实现）**：轮询 `LiquidationPair.liquidatableBalanceOf()`；有可清算收益时，按 `computeExactAmountIn(amountOut)` 出价，确保本机器人持有奖币并已 `approve` pair（不足则自动 approve `amountIn` + 5% 余量），调 `swapExactAmountOut(amountOut, keeper)`——奖币注入 PrizePool，yield 转给机器人作为激励。实际清算金额以 `Liquidation` 事件为准（合约会上钳）。
-2. **到期开奖（无许可，待 P2-2）**：轮询 `PrizePool.nextDrawStart()`；到点后调 `RngRelay.requestDraw()` 触发 Chainlink VRF，VRF 回调中 RngRelay 自动执行 `awardDraw`。随机数完全来自 VRF，keeper 不生成也不注入。
+2. **到期开奖（无许可，已实现 P2-2）**：轮询 `PrizePool.nextDrawStart()`；到点后调 `RngRelay.requestDraw()` 触发 Chainlink VRF，VRF 回调中 RngRelay 自动执行 `awardDraw`。随机数完全来自 VRF，keeper 不生成也不注入。通过对比 `pendingRequestId` 归零前后 `nextDrawStart` 是否推进，区分 `DrawFulfilled`（成功）与 `DrawFailed`（回调中 awardDraw revert），失败告警一次（不重复刷屏）。
 
 合约地址不硬编码：统一从 `@prize-savings/contracts` 的 `getDeployment(chainId)` 取（SSOT）。
 
@@ -44,4 +44,5 @@ pnpm keeper:start                            # 真实清算
 
 - 启动日志不打印私钥；dry-run 跳过 `approve` 与 `swap`。
 - keeper 钱包需持有 gas（ETH）与奖币；本地 / 测试网奖币为无权限 `MockERC20`，可自行 `mint`（见 runbook）。
-- 开奖循环未实现（P2-2），draw 到期仍需手工 `cast send $RNG_RELAY "requestDraw()"`。
+- 开奖循环已实现（P2-2）：draw 到期自动调 `requestDraw` 并监控 VRF 回调；`DrawFailed`（回调中 awardDraw revert）通过 `nextDrawStart` 未推进检测并告警，keeper 会继续重试（M0 无退避，主网前评估加退避）。
+- 单实例运行；draw 与清算同 tick 串行（draw 在前），draw 的 receipt 等待（最长 120s）会延迟该 tick 的清算——开奖时效优先，M0 可接受。

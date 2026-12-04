@@ -3,6 +3,7 @@ import "dotenv/config";
 /**
  * keeper 运行配置。私钥 / RPC 必填，其余有合理默认值。
  * 所有金额类 env 用字符串解析为 bigint（避免超过 Number.MAX_SAFE_INTEGER）。
+ * dryRun 作用于全部 keeper 写交易（清算 approve/swap + 开奖 requestDraw），非仅清算。
  */
 export interface KeeperConfig {
   rpcUrl: string;

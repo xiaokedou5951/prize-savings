@@ -57,7 +57,7 @@ subgraph 目前是**空脚手架**（[subgraph.yaml](../../subgraph/subgraph.yam
 
 ## 3. keeper ↔ 合约交互面
 
-keeper 的**收益清算循环已实现（P2-1）**，开奖循环待 P2-2（[keeper/src/index.ts](../../keeper/src/index.ts) 已预留 `runDrawTick` 槽位）。调用面：
+keeper 的**收益清算循环（P2-1）与到期开奖循环（P2-2）均已实现**（[keeper/src/liquidation.ts](../../keeper/src/liquidation.ts)、[keeper/src/draw.ts](../../keeper/src/draw.ts)、runner [keeper/src/index.ts](../../keeper/src/index.ts)）。调用面：
 
 ```mermaid
 sequenceDiagram

@@ -1,20 +1,49 @@
+import { prizePoolAbi } from "@prize-savings/contracts";
 import { loadConfig } from "./config.js";
 import { createClients } from "./clients.js";
+import { runDrawTick } from "./draw.js";
 import { runLiquidationTick } from "./liquidation.js";
+import { withRetry } from "./retry.js";
 
-/**
- * P2-1 实现范围：清算循环（liquidation tick）。
- * 开奖循环（requestDraw / VRF 监控）属 P2-2，见下方 TODO 占位。
- */
+const RECEIPT_DRAIN_MS = 3_000;
+
+// 对相同错误签名只打印一次，避免持久 revert / RPC 抖动每 tick 刷屏；子 tick 成功后清除，
+// 使下一次同类错误能再次告警。
+const lastErrorSig = new Map<string, string>();
+async function runGuarded(name: string, fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+    lastErrorSig.delete(name);
+  } catch (err) {
+    const sig = (err instanceof Error ? err.message : String(err)).slice(0, 160);
+    if (lastErrorSig.get(name) !== sig) {
+      lastErrorSig.set(name, sig);
+      console.error(`[keeper] ${name} tick error:`, sig);
+    }
+  }
+}
+
 async function main(): Promise<void> {
   const config = loadConfig();
   const clients = await createClients(config.rpcUrl, config.privateKey);
 
   console.log(
     `[keeper] boot chainId=${clients.chainId} keeper=${clients.keeperAddress} ` +
-      `prizePool=${clients.deployment.prizePool} liquidationPair=${clients.deployment.liquidationPair} ` +
-      `pollIntervalMs=${config.pollIntervalMs} dryRun=${config.dryRun}`,
+      `prizePool=${clients.deployment.prizePool} rngRelay=${clients.deployment.rngRelay} ` +
+      `liquidationPair=${clients.deployment.liquidationPair} ` +
+      `pollIntervalMs=${config.pollIntervalMs} dryRun=${config.dryRun} drawLoop=active`,
   );
+
+  // 启动时读一次 nextDrawStart（失败不致命，draw tick 每轮会重读）。
+  withRetry(() =>
+    clients.publicClient.readContract({
+      address: clients.deployment.prizePool,
+      abi: prizePoolAbi,
+      functionName: "nextDrawStart",
+    }),
+  )
+    .then((next) => console.log(`[draw] nextDrawStart=${next} (chain epoch seconds)`))
+    .catch(() => {});
 
   let inFlight = false;
   let shuttingDown = false;
@@ -25,19 +54,15 @@ async function main(): Promise<void> {
     inFlight = true;
     currentTick = (async () => {
       try {
-        await runLiquidationTick({ clients, config });
-      } catch (err) {
-        // 单次 tick 错误不杀死循环；等 receipt 超时也走这里，从而释放 inFlight 锁。
-        console.error("[keeper] tick error:", err instanceof Error ? err.message : err);
+        // 串行执行避免同钱包 nonce 冲突；draw 在前（开奖时效优先于清算）。
+        // 两个子 tick 各自隔离：一个失败不跳过另一个，统一在 finally 释放 inFlight 锁。
+        await runGuarded("draw", () => runDrawTick({ clients, config }));
+        await runGuarded("liquidation", () => runLiquidationTick({ clients, config }));
       } finally {
         inFlight = false;
       }
     })();
   };
-
-  // TODO(P2-2): 开奖循环。轮询 PrizePool.nextDrawStart()，到点后调 RngRelay.requestDraw()，
-  //   并监控 pendingRequestId 归零 / DrawFulfilled 事件。与清算 tick 共用 inFlight 锁。
-  // const runDrawTick = async () => { ... };
 
   tick(); // 启动立即执行一次，不必等满一个 interval
   const interval = setInterval(tick, config.pollIntervalMs);
@@ -60,8 +85,6 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => void shutdown("SIGINT"));
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
-
-const RECEIPT_DRAIN_MS = 3_000;
 
 main().catch((err) => {
   console.error("[keeper] fatal startup error:", err instanceof Error ? err.message : err);

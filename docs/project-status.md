@@ -23,7 +23,7 @@
 | `packages/contracts` | ✅ 可用 | ~90% | ABI 常量 + 部署地址 SSOT，前端源码直编消费 |
 | `frontend` | ✅ MVP 可构建 | ~80% | 5 路由，存/取/领奖/奖池展示，生产构建通过 |
 | 文档体系 | ✅ 已对齐 | ~85% | PRD/ADR/architecture/E2E 完整；P0-2 已修正 overview 的 VRF/收益源漂移（G6 关闭） |
-| `keeper` | 🟡 清算循环已实现 | ~45% | P2-1：清算循环落地（轮询 `liquidatableBalanceOf` → 出价 → auto-approve → `swapExactAmountOut` → 解析 `Liquidation` 事件），anvil 端到端实跑通过；开奖循环待 P2-2 |
+| `keeper` | ✅ 清算 + 开奖已实现 | ~90% | P2-1 清算循环 + P2-2 到期开奖循环均落地：轮询 `nextDrawStart` → `requestDraw` → 监控 `pendingRequestId` 生命周期（`nextDrawStart` 推进区分成功/DrawFailed）；anvil 端到端实跑通过；无单测框架（tsc + 运行时冒烟验证） |
 | `subgraph` | ⬜ 空脚手架 | ~5% | [schema.graphql](../subgraph/schema.graphql) 仅注释，`dataSources: []` |
 | CI | ✅ 已建立 | ~100% | [.github/workflows/ci.yml](../.github/workflows/ci.yml)：contracts（fmt+build+test+ABI 生成物 diff）/ frontend:build / keeper:build 三 job 并行；PR 全绿（分支保护需在仓库后台开启） |
 
@@ -99,7 +99,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 - 运行时走 tsx（SDK `main` 指向 TS 源码）；`keeper:build` 是 `tsc --noEmit` 纯类型门。
 - 验证：anvil 端到端实跑——造收益后 keeper 自动 approve + swap 成功并正确解析事件（`actualAmountOut=99999999`）；Base Sepolia 公共 RPC 启动冒烟通过（84532 地址解析正确）；SIGTERM 优雅退出 exit 0。
 
-待 P2-2：**到期开奖**（无许可）——轮询 `nextDrawStart()`，到点调 `RngRelay.requestDraw()` 触发 VRF；runner 已预留 `runDrawTick` 槽位。当前开奖仍需手工 `cast`（见 [testing/manual-e2e-v2.1.md](./testing/manual-e2e-v2.1.md)）。
+**P2-2 到期开奖**（无许可，已实现）——轮询 `nextDrawStart()`，到点调 `RngRelay.requestDraw()` 触发 VRF；监控 `pendingRequestId` 0→非0→0 生命周期，通过 `nextDrawStart` 是否推进区分 `DrawFulfilled`/`DrawFailed`（失败告警，M0 仍重试无退避）。与清算循环共用 runner / in-flight 锁 / dry-run。详见 [architecture/module-contracts.md §3](./architecture/module-contracts.md) 与 [deployment.md「keeper 运行」](./architecture/deployment.md)。
 
 ### 3.5 subgraph
 
@@ -160,7 +160,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 | 编号 | 缺口 | 优先级 | 说明 |
 |------|------|--------|------|
 | **G1** | 不变量 3（TWAB 只读追溯）无自动化 fuzz | ✅ 已修复（P0-1） | 新增 [InvariantsHandler.t.sol](../contracts/test/InvariantsHandler.t.sol) handler 状态机 fuzz：3 条不变量 × Simple/Observation 双实现各 256 runs，已 mutator 校验非空；[contracts/ARCHITECTURE.md](../contracts/ARCHITECTURE.md) "待补"已更新 |
-| **G2** | keeper 未实现 | 🟡 部分修复（P2-1） | 收益清算循环已实现并端到端验证（anvil 造收益后自动 approve + swap 成功）；**到期开奖循环仍待 P2-2**——目前测试网开奖仍需手工 `cast requestDraw`，无人值守场景下清算已自动化、开奖未自动化 |
+| **G2** | keeper 未实现 | ✅ 已修复（P2-2） | 收益清算循环（P2-1）与到期开奖循环（P2-2）均已实现并端到端验证；清算与开奖均无许可、自动运行，无人值守场景闭环（M0 无退避/Gas bump，主网前评估） |
 | **G3** | M0 集成"测试网运行"无落地证据 | ✅ 已修复（P1） | Base Sepolia 真实部署 9 合约（YvType=stata）+ 真实 VRF v2.5 回调开奖验证通过（`DrawFulfilled`/`DrawAwarded`，drawId 0→1）；`DEPLOYMENTS[84532]` 已回填；执行记录见 [manual-e2e §7.2](./testing/manual-e2e-v2.1.md) |
 | **G4** | subgraph 未实现 | 🟠 中高 | 前端历史数据靠 `getContractEvents`，仅 anvil 可用；测试网/主网必然再撞 eth_getLogs 区块范围限制（0.3.2.2 已修过一次） |
 | **G5** | 无 CI | ✅ 已修复（P0-3） | [.github/workflows/ci.yml](../.github/workflows/ci.yml) 三 job 覆盖 contracts/frontend/keeper 防回归；[contracts/install-deps.sh](../contracts/install-deps.sh) 钉住依赖版本解决干净检出无法编译；"PR 必须全绿"的分支保护需在 GitHub 仓库后台手动开启 |
@@ -194,7 +194,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 | # | 任务 | 验收标准 | 依赖 |
 |---|------|----------|------|
 | ✅ P2-1 | keeper 清算循环 | 已完成：接入 SDK（workspace 依赖，运行时走 tsx）；轮询出价清算 + auto-approve（amountIn + 5% 余量）+ `Liquidation` 事件解析；`withRetry` 指数退避；in-flight 锁 + SIGTERM 优雅退出（drain 3s）；`tsc --noEmit` 通过；anvil 端到端实跑 swap 成功 + Base Sepolia 启动冒烟通过；dry-run 只读模式 | P1-1 |
-| P2-2 | keeper 开奖循环 | 轮询 `nextDrawStart()`，到点调 `requestDraw()`；监控 `DrawFulfilled/DrawFailed`，失败仅告警不重复请求 | P2-1 |
+| ✅ P2-2 | keeper 开奖循环 | 已完成：轮询 `nextDrawStart()` 到点调 `requestDraw()`；监控 `pendingRequestId` 生命周期，通过 `nextDrawStart` 推进区分 `DrawFulfilled`/`DrawFailed`（失败告警去重，M0 仍重试无退避）；与清算循环共用 runner/in-flight 锁/dry-run；tsc 通过 + anvil E2E 验证（warp 到期→自动 requestDraw→手动 fulfill→nextDrawStart 推进） | P2-1 |
 | P2-3 | subgraph 落地 | 按 [module-contracts.md §2](./architecture/module-contracts.md) 实现 schema 与映射；`subgraph:codegen && build` 通过；部署一个实例 | P1-1 |
 | P2-4 | 前端切换到 subgraph | `useDraws` 从 `getContractEvents` 改查 subgraph；保留零地址 `enabled:false` 守卫 | P2-3 |
 

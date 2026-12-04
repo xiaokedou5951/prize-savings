@@ -1,0 +1,117 @@
+import { parseEventLogs } from "viem";
+import { rngRelayAbi, prizePoolAbi } from "@prize-savings/contracts";
+import { withRetry } from "./retry.js";
+import type { KeeperConfig } from "./config.js";
+import type { Clients } from "./clients.js";
+
+export interface DrawContext {
+  clients: Clients;
+  config: KeeperConfig;
+}
+
+// VRF 回调超过该时长未清零 pendingRequestId → 告警一次（回调可能失败 / 订阅问题）。
+const PENDING_STUCK_WARN_MS = 5 * 60_000;
+const RECEIPT_TIMEOUT_MS = 120_000;
+
+// 跨 tick 持久的内存态（单进程 keeper）。lastPendingId=0 表示当前无在途请求。
+let lastPendingId = 0n;
+let pendingSince: number | null = null;
+let stuckWarned = false;
+let lastSeenNext: bigint | null = null;
+// 发出请求那一刻的 nextDrawStart，用于回调后判定 draw 是否真正推进（区分成功 / DrawFailed）。
+let nextAtRequest: bigint | null = null;
+
+/**
+ * 单次开奖 tick：
+ *   1. 读 RngRelay.pendingRequestId + PrizePool.nextDrawStart。
+ *   2. pending != 0 → VRF 在途，等待回调清零；超时告警一次（不刷屏）。
+ *   3. pending 由非零归零 → 对比 nextDrawStart 是否推进：推进=DrawFulfilled 成功，
+ *      未推进=DrawFailed（回调中 awardDraw revert）→ 告警一次。
+ *   4. 未到期（链上 now < nextDrawStart）→ 仅在 nextDrawStart 变化时 log 一次，其余静默。
+ *   5. 到期 + dry-run → 只打印意图，不广播（100% 只读）。
+ *   6. 到期非 dry-run → requestDraw，等 receipt，解析 DrawRequested 取 requestId。
+ * 用链上 getBlockTimestamp() 判到期（避免墙钟 skew 导致提前请求被 revert）。
+ * 错误抛出由 runner 捕获并按签名去重打印，不杀死循环。
+ */
+export async function runDrawTick(ctx: DrawContext): Promise<void> {
+  const { clients, config } = ctx;
+  const { publicClient, walletClient, deployment } = clients;
+  const rng = deployment.rngRelay;
+  const pool = deployment.prizePool;
+
+  const [pending, next] = await withRetry(() =>
+    Promise.all([
+      publicClient.readContract({ address: rng, abi: rngRelayAbi, functionName: "pendingRequestId" }),
+      publicClient.readContract({ address: pool, abi: prizePoolAbi, functionName: "nextDrawStart" }),
+    ]),
+  );
+  const nextTs = BigInt(next);
+
+  // —— 在途请求：等待 VRF 回调清零 ——
+  if (pending !== 0n) {
+    if (pending !== lastPendingId) {
+      lastPendingId = pending;
+      pendingSince = Date.now();
+      stuckWarned = false;
+      nextAtRequest = nextTs;
+      console.log(`[draw] requestId=${pending} in flight, waiting for VRF callback...`);
+    } else if (pendingSince !== null) {
+      const waited = Date.now() - pendingSince;
+      if (waited > PENDING_STUCK_WARN_MS && !stuckWarned) {
+        stuckWarned = true;
+        console.warn(
+          `[draw] pending request ${pending} stuck for ${Math.round(waited / 1000)}s; ` +
+            `VRF callback may have failed. Owner: check VRF subscription / setCallbackGasLimit / resetPendingRequest.`,
+        );
+      }
+    }
+    return;
+  }
+
+  // —— pending 由非零归零：判定成功 / 失败 ——
+  if (lastPendingId !== 0n) {
+    if (nextAtRequest !== null && nextTs > nextAtRequest) {
+      console.log(`[draw] request ${lastPendingId} fulfilled → pendingRequestId cleared, draw advanced`);
+    } else {
+      console.warn(
+        `[draw] WARNING: pending cleared but nextDrawStart unchanged (${nextTs}) — draw likely failed ` +
+          `(DrawFailed). Check VRF callback gas / awardDraw.`,
+      );
+    }
+    lastPendingId = 0n;
+    pendingSince = null;
+    stuckWarned = false;
+    nextAtRequest = null;
+  }
+
+  // —— 未到期 ——
+  // 用链上最新区块时间戳判到期（避免墙钟 skew 导致提前请求被 revert）。
+  // 不直接用 getBlockTimestamp：部分 viem 版本该 action 类型缺失，getBlock 更通用。
+  const block = await withRetry(() => publicClient.getBlock({ blockTag: "latest" }));
+  const now = block.timestamp;
+  if (now < nextTs) {
+    if (lastSeenNext !== nextTs) {
+      lastSeenNext = nextTs;
+      const inSecs = Number(nextTs - now);
+      console.log(`[draw] next draw due at ${nextTs} (in ${inSecs}s), not requesting yet`);
+    }
+    return;
+  }
+  lastSeenNext = nextTs;
+
+  // —— 到期 + dry-run ——
+  if (config.dryRun) {
+    console.log(`[draw][dry-run] would requestDraw now=${now} nextDrawStart=${nextTs}`);
+    return;
+  }
+
+  // —— 到期：请求开奖（无许可）——
+  const hash = await withRetry(() =>
+    walletClient.writeContract({ address: rng, abi: rngRelayAbi, functionName: "requestDraw" }),
+  );
+  const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
+  const decoded = parseEventLogs({ abi: rngRelayAbi, logs: receipt.logs });
+  const req = decoded.find((log) => log.eventName === "DrawRequested");
+  const requestId = req ? (req.args as { requestId: bigint }).requestId : null;
+  console.log(`[draw] requestDraw OK tx=${hash}` + (requestId !== null ? ` requestId=${requestId}` : ""));
+}
