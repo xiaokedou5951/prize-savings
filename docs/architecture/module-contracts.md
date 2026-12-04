@@ -57,7 +57,7 @@ subgraph 目前是**空脚手架**（[subgraph.yaml](../../subgraph/subgraph.yam
 
 ## 3. keeper ↔ 合约交互面
 
-keeper 目前是 **no-op 脚手架**（[keeper/src/index.ts](../../keeper/src/index.ts)）。规划职责与调用面：
+keeper 的**收益清算循环已实现（P2-1）**，开奖循环待 P2-2（[keeper/src/index.ts](../../keeper/src/index.ts) 已预留 `runDrawTick` 槽位）。调用面：
 
 ```mermaid
 sequenceDiagram
@@ -83,7 +83,7 @@ sequenceDiagram
 
 | 调用 | 权限要求 | 环境变量 |
 |------|----------|----------|
-| `LiquidationPair.swapExactAmountOut` | 需持有奖币并 `approve` pair；无私钥白名单（无许可清算） | `RPC_URL`、`PRIVATE_KEY` |
+| `LiquidationPair.swapExactAmountOut` | 需持有奖币并 `approve` pair；无私钥白名单（无许可清算） | `RPC_URL`、`PRIVATE_KEY`（可选 `LIQUIDATION_POLL_INTERVAL_MS`、`LIQUIDATION_MAX_AMOUNT_OUT`、`LIQUIDATION_DRY_RUN`） |
 | `RngRelay.requestDraw` | 无许可（permissionless）；内部校验 `block.timestamp >= nextDrawStart` 且 `pendingRequestId == 0` | 同上 |
 | `RngRelay.setSubId` / `setKeyHash` / `setRequestConfirmations` / `setCallbackGasLimit` / `resetPendingRequest` | `onlyOwner`（部署者） | — |
 

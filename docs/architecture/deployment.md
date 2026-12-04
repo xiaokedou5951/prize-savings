@@ -177,12 +177,15 @@ VRF_SUB_ID=<VRF subscription id> \
 | `NEXT_PUBLIC_RPC_URL` | 否 | 默认 `http://127.0.0.1:8545` |
 | `NEXT_PUBLIC_USDC` / `NEXT_PUBLIC_PRIZE_TOKEN` / `NEXT_PUBLIC_YIELD_VAULT` / `NEXT_PUBLIC_TWAB_CONTROLLER` / `NEXT_PUBLIC_PRIZE_POOL` / `NEXT_PUBLIC_RNG_RELAY` / `NEXT_PUBLIC_VRF_COORDINATOR` / `NEXT_PUBLIC_PRIZE_VAULT` / `NEXT_PUBLIC_LIQUIDATION_PAIR` | 否 | 逐项覆盖 SSOT 地址 |
 
-### keeper（运行期注入，[keeper/.env.example](../../keeper/.env.example)）
+### keeper（运行期注入，[keeper/.env.example](../../keeper/.env.example)；完整 runbook 见下文「keeper 运行」）
 
-| 变量 | 说明 |
-|------|------|
-| `RPC_URL` | 节点 RPC |
-| `PRIVATE_KEY` | 清算/开奖机器人签名密钥；需先被 `setDrawManager` 授权并持有奖币 |
+| 变量 | 必填 | 说明 |
+|------|------|------|
+| `RPC_URL` | 是 | 节点 RPC（本地 `http://127.0.0.1:8545` / 测试网 Base Sepolia RPC） |
+| `PRIVATE_KEY` | 是 | 清算机器人签名密钥（0x 前缀 32 字节 hex）；对应地址需持有 gas（ETH）与奖币；清算与开奖均无许可，**无需** `setDrawManager` 授权 |
+| `LIQUIDATION_POLL_INTERVAL_MS` | 否 | 轮询间隔毫秒，默认 `15000` |
+| `LIQUIDATION_MAX_AMOUNT_OUT` | 否 | 单次清算上限（raw tokenOut 单位，字符串）；不设 = 全额清算 |
+| `LIQUIDATION_DRY_RUN` | 否 | `true` 时只读：打印清算意图，不发 `approve` / `swap` 交易；首次上线 / 换链必跑 |
 
 ### 合约脚本与测试（forge 环境变量）
 
@@ -211,6 +214,92 @@ VRF_SUB_ID=<VRF subscription id> \
 - 测试网：需在 Chainlink Subscription Manager 中将 RngRelay 设为订阅 consumer（见上节）。
 - owner 权限：RngRelay 继承 `VRFConsumerBaseV2Plus` 的 `onlyOwner`，可调整 `setSubId` / `setKeyHash` / `setRequestConfirmations` / `setCallbackGasLimit`，以及安全阀门 `resetPendingRequest`（仅当 VRF 回调永久丢失时使用）。
 
-## keeper 运行形态
+## keeper 运行（runbook）
 
-规划为常驻 Node 进程（`tsx watch` 开发 / `node dist` 生产，见根 `pnpm keeper:dev|build`），轮询周期边界驱动清算与开奖。**当前为 no-op 脚手架**，无任何部署物。开奖流程为 `RngRelay.requestDraw()` → VRF 回调 → `PrizePool.awardDraw()`，keeper 只需在 draw 到期时调用无许可的 `requestDraw`（[ADR-0003](../decisions/ADR-0003-keeper-injected-rng-over-pfda.md) 已废弃）。
+keeper 是常驻 Node 进程，运行时走 [tsx](https://github.com/privatenumber/tsx)（SDK `main` 指向 TS 源码、`node` 无法直接加载 `.ts`；CI 的 `pnpm keeper:build` 是 `tsc --noEmit` 纯类型门，不产出运行时产物）。**P2-1 已实现收益清算循环**；到期开奖循环待 P2-2（当前 draw 到期仍需手工 `cast send $RNG_RELAY "requestDraw()"`，见上节「开奖冒烟」）。模块细节见 [keeper/ARCHITECTURE.md](../../keeper/ARCHITECTURE.md)。
+
+开奖流程为 `RngRelay.requestDraw()` → VRF 回调 → `PrizePool.awardDraw()`，keeper 只需在 draw 到期时调用无许可的 `requestDraw`（[ADR-0003](../decisions/ADR-0003-keeper-injected-rng-over-pfda.md) 已废弃），不生成也不注入随机数。
+
+### 前置条件
+
+1. 已按上节完成目标链部署（本地 `pnpm deploy:local` 或测试网 `pnpm deploy:testnet`），地址已在 SSOT 可解析——keeper 用 `getDeployment(chainId)`（**不读** `NEXT_PUBLIC_*`），依赖 `DEPLOYMENTS` 已登记的链：31337 / 84532。
+2. keeper 钱包（`PRIVATE_KEY` 对应地址）持有：
+   - **gas**：目标链原生代币（本地 anvil 账户 #0 自带 10000 ETH；测试网需 Base Sepolia 测试 ETH）。
+   - **奖币**：清算需用奖币出价。本地与测试网奖币均为无权限 `MockERC20`，任意地址可 mint：
+     ```bash
+     cast send $PRIZE_TOKEN "mint(address,uint256)" $KEEPER_ADDRESS <amount> --rpc-url $RPC
+     ```
+     主网若改用受控供应的真实奖币，由运营方按其 mint 规则充值。
+
+### 启动
+
+```bash
+# 1. 安装依赖（workspace 软链 @prize-savings/contracts）
+pnpm install
+
+# 2. 配置环境变量
+cp keeper/.env.example keeper/.env
+# 编辑 keeper/.env：填 RPC_URL、PRIVATE_KEY；首次建议 LIQUIDATION_DRY_RUN=true
+
+# 3. 类型检查（CI gate，本地也建议先过）
+pnpm keeper:build
+
+# 4. 先干跑验证启动 + 只读读链（不发任何交易）
+LIQUIDATION_DRY_RUN=true pnpm keeper:start
+# 观察启动日志：[keeper] boot chainId=… keeper=… prizePool=… liquidationPair=… dryRun=true
+# 无报错即 Ctrl-C 停止（SIGINT 会等待在途 tick 最长 3s 后干净退出）
+
+# 5. 生产运行（清算会真实发 approve + swap 交易）
+pnpm keeper:start
+# 开发热重载：pnpm keeper:dev
+```
+
+> 启动日志**不打印私钥**。dry-run 下每 tick 打印 `[liquidation][dry-run] available=… amountOut=… amountIn=… prizeBalance=… allowance=… sufficient=…`；非 dry-run 下无可清算收益时静默，奖币余额不足时每 tick `[liquidation] prize token balance … < required amountIn …; skipping` warn（提示充值），成功清算打印 `[liquidation] OK tx=… actualAmountIn=… actualAmountOut=…`。
+
+### 本地 anvil 快速联调（造收益 + 观察清算）
+
+```bash
+# 终端 1：起链（保持常驻）
+pnpm chain
+
+# 终端 2：部署（确定性地址写入 frontend/.env.local，见 getDeployment(31337)）
+pnpm deploy:local
+
+# 终端 2：给 keeper 钱包造收益 + 充奖币
+# （keeper = anvil 账户 #0 = 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266）
+RPC=http://127.0.0.1:8545
+PK0=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+KEEPER=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+USDC=0x5FbDB2315678afecb367f032d93F642f64180aa3
+YIELD=0x9fE46736679d2D9a65F0992F2272dE9f3c7fa6e0
+VAULT=0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6
+PRIZE=0xe7f1725E7734CE288F8367e1Bb143E90bb3F0512
+PAIR=0x8A791620dd6260079BF849Dc5567aDC3F2FdC318
+cast send $USDC  "mint(address,uint256)" $KEEPER 2000000000 --rpc-url $RPC --private-key $PK0 >/dev/null
+cast send $USDC  "approve(address,uint256)" $VAULT 1000000000 --rpc-url $RPC --private-key $PK0 >/dev/null
+cast send $VAULT "deposit(uint256,address)" 1000000000 $KEEPER --rpc-url $RPC --private-key $PK0 >/dev/null
+cast send $USDC  "mint(address,uint256)" $YIELD 100000000 --rpc-url $RPC --private-key $PK0 >/dev/null   # 捐赠 100 USDC 收益
+cast send $PRIZE "mint(address,uint256)" $KEEPER 1000000000000000000000000 --rpc-url $RPC --private-key $PK0 >/dev/null
+cast call $PAIR "liquidatableBalanceOf()(uint256)" --rpc-url $RPC   # 应 > 0
+
+# 终端 3：跑 keeper，观察 approve + swap 成功
+RPC_URL=$RPC PRIVATE_KEY=$PK0 LIQUIDATION_POLL_INTERVAL_MS=5000 pnpm keeper:start
+```
+
+> 上述地址是 `DEPLOYMENTS[31337]` 的确定性地址（部署者 nonce 序列未被打乱时不变，见上节「本地部署步骤」）；如需重新取值，看 `pnpm deploy:local` 的 stdout 或 [packages/contracts/src/deployments.ts](../../packages/contracts/src/deployments.ts) 中 `DEPLOYMENTS[31337]`。
+
+### 进程管理 / 上线形态
+
+M0 无 Dockerfile，以常驻进程方式运行（任选其一）：
+
+- **systemd**（推荐 Linux VPS）：`ExecStart=/usr/bin/env pnpm --filter @prize-savings/keeper start`，`WorkingDirectory` 指向仓库根，`Restart=always`，从 `keeper/.env` 加载环境变量。
+- **pm2**：`pm2 start "pnpm --filter @prize-savings/keeper start" --name prize-keeper`。
+- **容器化（P2 / M1 可选）**：补多阶段 `Dockerfile`（`node:20-alpine` + `pnpm install --frozen-lockfile --prod`，`CMD ["pnpm","--filter","@prize-savings/keeper","start"]`）；当前未提供。
+
+日志走 stdout，由进程管理器 / 容器采集。告警建议：奖币余额持续不足（每 tick warn）、连续 tick 报错、mempool 卡死交易——M0 人工盯日志，M1 再接监控。
+
+### 已知限制（M0）
+
+- 开奖循环未实现（P2-2）：draw 到期仍需手工或外部调度 `requestDraw`。
+- 无 gas fee bump：mempool 卡死的交易 120s 超时后释放 in-flight 锁，下一 tick 可能拿到相同 nonce 继续 pending（无 bump）。测试网低拥堵可接受，主网上线前需补（见 [keeper/ARCHITECTURE.md](../../keeper/ARCHITECTURE.md)「落地约束」）。
+- 无单元测试框架：清算链上语义由 `contracts/test/LiquidationPair.t.sol` 覆盖；keeper 侧靠 `tsc` + 运行时冒烟（见上节本地联调）。

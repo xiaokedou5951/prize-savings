@@ -23,8 +23,8 @@ flowchart TB
         pair["LiquidationPair（收益清算）"]
     end
 
-    subgraph BOT["keeper（脚手架，未实现）"]
-        bot["清算 + 触发 VRF 开奖"]
+    subgraph BOT["keeper（清算已实现，开奖触发待 P2-2）"]
+        bot["清算 ✅ / 触发 VRF 开奖 ⏳"]
     end
 
     subgraph IDX["subgraph（脚手架，未实现）"]
@@ -43,13 +43,13 @@ flowchart TB
     pool --> twab
     pair -->|奖币直转入| pool
     pair -->|买走 yield| vault
-    bot -.规划.-> pair
-    bot -.规划.-> pool
+    bot --> pair
+    bot -.待 P2-2.-> pool
     pool -.事件.-> idx
     vault -.事件.-> idx
 ```
 
-图注：实线为 M0 已实现链路；虚线为 keeper / subgraph 尚待实现的规划链路。所有合约当前只部署在本地 anvil。
+图注：实线为已实现链路；虚线为 keeper 开奖触发（待 P2-2）与 subgraph 尚待实现的规划链路。所有合约当前只部署在本地 anvil。
 
 ## 核心数据流（一期开奖的资金生命周期）
 
@@ -72,7 +72,7 @@ flowchart LR
 | contracts | ✅ 闭环完成 | 存款 → 收益 → 清算 → 开奖 → 领奖 → 赎回，含 fuzz 不变量与端到端测试 |
 | frontend | ✅ MVP 完成 | 5 路由、存/取/领奖、奖池与开奖历史（直接读链上事件） |
 | packages/contracts | ✅ 可用 | ABI 常量 + 31337 地址占位，前端源码直编消费 |
-| keeper | ⬜ 脚手架 | [keeper/src/index.ts](../../keeper/src/index.ts) 为 no-op，职责见 [module-contracts.md](./module-contracts.md) |
+| keeper | 🟡 部分实现 | 收益清算循环已实现（P2-1，[keeper/src/liquidation.ts](../../keeper/src/liquidation.ts)）；到期开奖循环待 P2-2。运行见 [deployment.md](./deployment.md)「keeper 运行」 |
 | subgraph | ⬜ 脚手架 | schema/dataSource 为空，前端暂用 `getContractEvents` 直读事件 |
 
 ## 关键架构权衡（M0）

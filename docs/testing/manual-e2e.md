@@ -198,7 +198,7 @@ cast call $TWAB  "totalSupply()(uint256)"  --rpc-url $RPC
 
 ## 6. 收益 → 清算 → 开奖 → 领奖（TC-DRAW）
 
-> 本阶段用 `cast` 扮演 keeper（`keeper/` 当前为 no-op 脚手架，见 ADR-0003）。
+> 本阶段用 `cast` 手工扮演 keeper 便于调试边界；收益清算现已可由 keeper 自动完成（P2-1，见 [../architecture/deployment.md](../architecture/deployment.md)「keeper 运行」），开奖触发仍待 P2-2。
 > 开始前先在 `/vault` 重新存入 `1000` USDC。
 
 ### 6.1 模拟收益累积并抽检不变量

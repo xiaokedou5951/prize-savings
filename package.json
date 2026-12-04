@@ -17,6 +17,7 @@
     "frontend:build": "pnpm --filter @prize-savings/frontend build",
     "keeper:dev": "pnpm --filter @prize-savings/keeper dev",
     "keeper:build": "pnpm --filter @prize-savings/keeper build",
+    "keeper:start": "pnpm --filter @prize-savings/keeper start",
     "subgraph:codegen": "pnpm --filter @prize-savings/subgraph codegen",
     "subgraph:build": "pnpm --filter @prize-savings/subgraph build"
   }

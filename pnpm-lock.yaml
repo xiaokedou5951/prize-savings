@@ -74,9 +74,15 @@ importers:
 
   keeper:
     dependencies:
+      '@prize-savings/contracts':
+        specifier: workspace:*
+        version: link:../packages/contracts
       dotenv:
         specifier: ^16.4.5
         version: 16.6.1
+      tsx:
+        specifier: ^4.19.0
+        version: 4.23.15
       viem:
         specifier: ^2.21.0
         version: 2.56.9(bufferutil@4.1.0)(typescript@5.9.3)(utf-8-validate@5.0.10)(zod@4.6.5)
@@ -84,9 +90,6 @@ importers:
       '@types/node':
         specifier: ^20
         version: 20.19.43
-      tsx:
-        specifier: ^4.19.0
-        version: 4.23.15
       typescript:
         specifier: ^5
         version: 5.9.3
