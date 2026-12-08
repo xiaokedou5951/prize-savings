@@ -115,4 +115,16 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
   const req = decoded.find((evt) => evt.eventName === "DrawRequested");
   const requestId = req ? (req.args as { requestId: bigint }).requestId : null;
   log(`[draw] requestDraw OK tx=${hash}` + (requestId !== null ? ` requestId=${requestId}` : ""));
+
+  // 立即登记在途状态，不要等下一个 tick 读到 pending!=0 才登记：
+  // Base Sepolia 上 VRF 常在一个 poll 周期内 fulfill，若 pending 在两次读之间归零，
+  // 延迟登记会导致「in flight / fulfilled」过渡日志全丢，且 DrawFailed 检测分支
+  // （依赖 lastPendingId!=0）进不去——表现为静默连开，看起来像重复开奖。
+  if (requestId !== null) {
+    lastPendingId = requestId;
+    pendingSince = Date.now();
+    stuckWarned = false;
+    nextAtRequest = nextTs;
+    log(`[draw] requestId=${requestId} in flight, waiting for VRF callback...`);
+  }
 }
