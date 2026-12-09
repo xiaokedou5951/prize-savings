@@ -1,0 +1,18 @@
+{
+  "84532": {
+    "network": "base-sepolia",
+    "startBlock": 65553079,
+    "prizePool": "0xE298cbEF9a06C49d0d56b639D200F9457f604612",
+    "rngRelay": "0xe989F59B8884dE3E4D6D95121675074734Aa971e",
+    "liquidationPair": "0x8Cc88e85ca6196c6cef44C2Efa4298fb929B34d8",
+    "prizeVault": "0xfE07F79A8BB3881b9DC06Ae46b508624a31013EB"
+  },
+  "31337": {
+    "network": "mainnet",
+    "startBlock": 0,
+    "prizePool": "0xDc64a140Aa3E981100a9becA4E685f962f0cF6C9",
+    "rngRelay": "0x0165878A594ca255338adfa4d48449f69242Eb8F",
+    "liquidationPair": "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    "prizeVault": "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6"
+  }
+}

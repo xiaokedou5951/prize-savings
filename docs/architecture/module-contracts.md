@@ -7,17 +7,20 @@
 ```mermaid
 flowchart LR
     SOL["contracts/src/**.sol"] -->|forge build| OUT["contracts/out/**/*.json<br/>（Foundry 产物，不入库）"]
-    OUT -->|pnpm contracts:abis<br/>scripts/gen-abis.mjs| ABI["packages/contracts/src/abis/*.ts"]
+    OUT -->|pnpm contracts:abis<br/>scripts/gen-abis.mjs| ABI["packages/contracts/src/abis/*.ts<br/>（TS as const，viem 字面量类型）"]
+    OUT -->|同一脚本| SG["subgraph/abis/*.json<br/>（原始 JSON，graph-cli 引用）"]
     ABI --> IDX["packages/contracts/src/index.ts"]
     DEP["packages/contracts/src/deployments.ts<br/>地址 SSOT"] --> IDX
+    DEP -.副本.-> NET["subgraph/networks.json<br/>（地址/startBlock 副本）"]
     IDX --> FE["frontend<br/>transpilePackages 源码直编"]
     IDX -.未来.-> KP["keeper"]
-    OUT -.未来.-> SG["subgraph/abis/"]
+    SG --> SUBGRAPH["subgraph.yaml dataSources<br/>prepare.mjs 渲染"]
+    NET --> SUBGRAPH
 ```
 
-图注：上游只有 `contracts/` 一个事实源；TS 侧只允许消费 `@prize-savings/contracts` 的导出，禁止在业务代码内联手写 ABI。
+图注：上游只有 `contracts/` 一个事实源；TS 侧只允许消费 `@prize-savings/contracts` 的导出，禁止在业务代码内联手写 ABI。`subgraph/abis/*.json` 与 TS ABI 同源（都从 `contracts/out` 抽 `abi` 数组），由同一脚本单向产出；`subgraph/networks.json` 是 `DEPLOYMENTS` 地址的副本（见 §2 副本链路说明）。
 
-**再生成（一条命令）**：仓库根执行 `pnpm contracts:abis`，会先 `forge build` 再运行 [scripts/gen-abis.mjs](../../scripts/gen-abis.mjs) 覆盖写出 5 个 ABI 文件；`erc20Abi` 是手写最小集不在生成范围内。生成器输出是确定性的（`JSON.stringify(abi, null, 2)`），接口未变时重跑不应产生 diff，可据此判断生成物是否漂移。
+**再生成（一条命令）**：仓库根执行 `pnpm contracts:abis`，会先 `forge build` 再运行 [scripts/gen-abis.mjs](../../scripts/gen-abis.mjs) 覆盖写出 5 个 TS ABI 文件 **外加 4 个 subgraph 用的原始 JSON ABI**（PrizeVault / PrizePool / LiquidationPair / RngRelay）；`erc20Abi` 是手写最小集不在生成范围内。生成器输出是确定性的（`JSON.stringify(abi, null, 2)`），接口未变时重跑不应产生 diff，CI 对 `packages/contracts/src/abis` 与 `subgraph/abis` 两个目录都做 `git diff --exit-code` 校验。
 
 当前生成物（[packages/contracts/src/abis/](../../packages/contracts/src/abis/)）：
 
@@ -32,28 +35,32 @@ flowchart LR
 
 **有意不导出的 ABI**：`AaveYieldVault`（收益源适配器）不在 `gen-abis.mjs` 生成目标内——它只被 PrizeVault 以 `IERC4626` 语义消费，前端/keeper 均不直接调用；且适配器仅在无 Aave StataToken 的市场作为部署期回退存在（[ADR-0005](../decisions/ADR-0005-yield-source-stata-first.md)），ABI 不进 SDK 可避免消费方对可选组件产生依赖。
 
-**地址 SSOT**：[deployments.ts](../../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[chainId]` 为缺省值，`getDeployment(chainId)` 允许 `NEXT_PUBLIC_*` 环境变量逐项覆盖（含正则校验）。31337 为零配置本地部署的固定地址；84532 留待首次真实部署后回填（回填流程见 [deployment.md](deployment.md) 的测试网 runbook）。
+**地址 SSOT**：[deployments.ts](../../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[chainId]` 为缺省值，`getDeployment(chainId)` 允许 `NEXT_PUBLIC_*` 环境变量逐项覆盖（含正则校验）。31337 为零配置本地部署的固定地址；84532（Base Sepolia）已于 2026-12-02 真实部署后回填（回填流程见 [deployment.md](deployment.md) 的测试网 runbook）。
 
 ## 2. 事件 → subgraph 映射
 
-subgraph 目前是**空脚手架**（[subgraph.yaml](../../subgraph/subgraph.yaml) `dataSources: []`、schema 只有占位注释）。下表是合约已抛出事件与目标实体的**契约约定**，供 subgraph 落地时直接遵循：
+subgraph **已落地（P2-3）**：[schema.graphql](../../subgraph/schema.graphql) 定义 9 个实体，[subgraph.template.yaml](../../subgraph/subgraph.template.yaml) 经 [prepare.mjs](../../subgraph/prepare.mjs) 按目标链渲染出 `subgraph.yaml`，4 个 dataSource（PrizePool / RngRelay / LiquidationPair / PrizeVault）覆盖下表全部事件。实现细节见 [subgraph/ARCHITECTURE.md](../../subgraph/ARCHITECTURE.md)。下表是合约事件与目标实体的**契约约定**（以源码事件签名为准）：
 
-| 合约事件 | indexed 字段 | 目标实体（规划） | 用途 |
-|----------|--------------|------------------|------|
+| 合约事件 | indexed 字段 | 目标实体 | 用途 |
+|----------|--------------|----------|------|
 | `PrizePool.DrawAwarded(drawId, winningRandomNumber, drawAmount)` | `drawId` | `Draw`（id=drawId，存随机数与奖池额） | 开奖列表、详情页 |
-| `PrizePool.PrizeClaimed(drawId, tier, winner, amount)` | `drawId,tier,winner` | `PrizeClaim` + `Winner` 聚合 | 中奖记录、已领取状态 |
-| `PrizePool.DrawManagerSet(drawManager)` | — | `ProtocolState`（单例） | 开奖者变更审计 |
-| `RngRelay.DrawRequested(requestId, drawId)` | `requestId,drawId` | `DrawRequest` | 追踪 VRF 请求状态（pending/fulfilled/failed） |
-| `RngRelay.DrawFulfilled(requestId, drawId, randomNumber)` | `requestId,drawId` | `DrawRequest` → 更新为 fulfilled，关联 `Draw` | 开奖成功，记录随机数 |
-| `RngRelay.DrawFailed(requestId)` | `requestId` | `DrawRequest` → 标记 failed | 开奖失败（awardDraw revert），需 keeper 重试或 owner reset |
-| `LiquidationPair.Liquidation(sender, receiver, amountIn, amountOut)` | `sender,receiver` | `Liquidation`（清算流水：清算者、奖币入池额、yield 出金额） | 收益注入明细、清算者激励统计 |
-| ERC-4626 `Deposit(caller,owner,assets,shares)` | `owner` | `Deposit` / `VaultAccount` 余额快照 | 存款流水 |
-| ERC-4626 `Withdraw(caller,receiver,owner,assets,shares)` | `owner` | `Withdrawal` / 账户快照 | 赎回流水 |
-| ERC-20 `Transfer`（pvUSDC 份额，经 TwabERC20 抛出） | `from,to` | 份额变动流水（可选） | TWAB 之外的链上明细 |
+| `PrizePool.PrizeClaimed(drawId, tier, winner, amount)` | `drawId,tier,winner` | `PrizeClaim`（关联 `Draw`） | 中奖记录、已领取状态 |
+| `PrizePool.DrawManagerSet(drawManager)` | — | `ProtocolState`（单例 id="1"） | 开奖者变更审计 |
+| `RngRelay.DrawRequested(requestId)` | `requestId` | `DrawRequest`（status=pending，drawId 留空） | 追踪 VRF 请求状态 |
+| `RngRelay.DrawFulfilled(requestId, drawId, randomNumber)` | `requestId,drawId` | `DrawRequest` → fulfilled + 回填 drawId/randomNumber，关联 `Draw` | 开奖成功，记录随机数 |
+| `RngRelay.DrawFailed(requestId, randomNumber)` | `requestId` | `DrawRequest` → failed | 开奖失败（awardDraw revert），需 keeper 重试或 owner reset |
+| `LiquidationPair.Liquidation(sender, receiver, amountIn, amountOut)` | `sender,receiver` | `Liquidation`（清算流水） | 收益注入明细、清算者激励统计 |
+| ERC-4626 `Deposit(sender,owner,assets,shares)` | `sender,owner` | `Deposit` + 聚合 `VaultAccount` | 存款流水 |
+| ERC-4626 `Withdraw(sender,receiver,owner,assets,shares)` | `sender,receiver,owner` | `Withdrawal` + 聚合 `VaultAccount` | 赎回流水 |
+| ERC-20 `Transfer`（pvUSDC 份额，经 TwabERC20 抛出） | `from,to` | `ShareTransfer`（份额变动流水） | TWAB 之外的链上明细 |
 
+> **签名以源码为准**：`DrawRequested` 只有 `requestId`（无 drawId）——`requestDraw` 时 drawId 尚未算出，drawId 在 VRF 回调 `awardDraw` 内才确定，故 `DrawRequest.drawId` 在 `DrawFulfilled` 时回填。`Deposit`/`Withdraw` 事件首参在 ABI 中名为 `sender`（即 msg.sender/caller）。schema 中金额一律存 `BigInt!`（token 最小单位整数），展示侧再格式化。
+>
 > `Liquidation` 事件携带的是**钳制后**的实际成交值：当请求 `amountOut` 超过 `liquidatableBalanceOf()` 时合约先上钳再成交，请求量与成交量不同时以事件值为准（测试见 `LiquidationPair.t.sol` 的两个 swap 用例）。无可清算 yield（`amountOut == 0`）时不成交也不抛事件。
 >
-> M0 前端的开奖/领取历史不依赖 subgraph，而用 viem `getContractEvents` 直读 `DrawAwarded/PrizeClaimed`（见 [use-draws.ts](../../frontend/src/hooks/use-draws.ts)），仅适用于 anvil/低区块量场景。
+> **副本链路**：`subgraph/abis/*.json` 由 `scripts/gen-abis.mjs` 从 `contracts/out` 单向生成（与 TS ABI 同源）；`subgraph/networks.json` 的地址/startBlock 是 `DEPLOYMENTS` 的副本——改地址或事件时须同 PR 同步这三处（生成器重跑 + `subgraph.yaml` 重新渲染），CI 会校验无 diff。
+>
+> 前端的开奖/领取历史当前仍用 viem `getContractEvents` 直读（见 [use-draws.ts](../../frontend/src/hooks/use-draws.ts)），P2-4 将切换为查 subgraph（仅 anvil/低区块量场景直读可用）。
 
 ## 3. keeper ↔ 合约交互面
 

@@ -1,4 +1,105 @@
 specVersion: 1.0.0
 schema:
   file: ./schema.graphql
-dataSources: []
+dataSources:
+  - kind: ethereum
+    name: PrizePool
+    network: base-sepolia
+    source:
+      address: "0xE298cbEF9a06C49d0d56b639D200F9457f604612"
+      abi: PrizePool
+      startBlock: 65553079
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - Draw
+        - PrizeClaim
+        - ProtocolState
+      abis:
+        - name: PrizePool
+          file: ./abis/PrizePool.json
+      eventHandlers:
+        - event: DrawAwarded(indexed uint32,uint256,uint256)
+          handler: handleDrawAwarded
+        - event: PrizeClaimed(indexed uint32,indexed uint8,indexed address,uint256)
+          handler: handlePrizeClaimed
+        - event: DrawManagerSet(address)
+          handler: handleDrawManagerSet
+      file: ./src/prize-pool.ts
+
+  - kind: ethereum
+    name: RngRelay
+    network: base-sepolia
+    source:
+      address: "0xe989F59B8884dE3E4D6D95121675074734Aa971e"
+      abi: RngRelay
+      startBlock: 65553079
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - DrawRequest
+        - Draw
+      abis:
+        - name: RngRelay
+          file: ./abis/RngRelay.json
+      eventHandlers:
+        - event: DrawRequested(indexed uint256)
+          handler: handleDrawRequested
+        - event: DrawFulfilled(indexed uint256,indexed uint32,uint256)
+          handler: handleDrawFulfilled
+        - event: DrawFailed(indexed uint256,uint256)
+          handler: handleDrawFailed
+      file: ./src/rng-relay.ts
+
+  - kind: ethereum
+    name: LiquidationPair
+    network: base-sepolia
+    source:
+      address: "0x8Cc88e85ca6196c6cef44C2Efa4298fb929B34d8"
+      abi: LiquidationPair
+      startBlock: 65553079
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - Liquidation
+      abis:
+        - name: LiquidationPair
+          file: ./abis/LiquidationPair.json
+      eventHandlers:
+        - event: Liquidation(indexed address,indexed address,uint256,uint256)
+          handler: handleLiquidation
+      file: ./src/liquidation-pair.ts
+
+  - kind: ethereum
+    name: PrizeVault
+    network: base-sepolia
+    source:
+      address: "0xfE07F79A8BB3881b9DC06Ae46b508624a31013EB"
+      abi: PrizeVault
+      startBlock: 65553079
+    mapping:
+      kind: ethereum/events
+      apiVersion: 0.0.7
+      language: wasm/assemblyscript
+      entities:
+        - Deposit
+        - Withdrawal
+        - VaultAccount
+        - ShareTransfer
+      abis:
+        - name: PrizeVault
+          file: ./abis/PrizeVault.json
+      eventHandlers:
+        - event: Deposit(indexed address,indexed address,uint256,uint256)
+          handler: handleDeposit
+        - event: Withdraw(indexed address,indexed address,indexed address,uint256,uint256)
+          handler: handleWithdraw
+        - event: Transfer(indexed address,indexed address,uint256)
+          handler: handleTransfer
+      file: ./src/prize-vault.ts

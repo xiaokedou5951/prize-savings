@@ -24,8 +24,8 @@
 | `frontend` | ✅ MVP 可构建 | ~80% | 5 路由，存/取/领奖/奖池展示，生产构建通过 |
 | 文档体系 | ✅ 已对齐 | ~85% | PRD/ADR/architecture/E2E 完整；P0-2 已修正 overview 的 VRF/收益源漂移（G6 关闭） |
 | `keeper` | ✅ 清算 + 开奖已实现 | ~90% | P2-1 清算循环 + P2-2 到期开奖循环均落地：轮询 `nextDrawStart` → `requestDraw` → 监控 `pendingRequestId` 生命周期（`nextDrawStart` 推进区分成功/DrawFailed）；anvil 端到端实跑通过；无单测框架（tsc + 运行时冒烟验证） |
-| `subgraph` | ⬜ 空脚手架 | ~5% | [schema.graphql](../subgraph/schema.graphql) 仅注释，`dataSources: []` |
-| CI | ✅ 已建立 | ~100% | [.github/workflows/ci.yml](../.github/workflows/ci.yml)：contracts（fmt+build+test+ABI 生成物 diff）/ frontend:build / keeper:build 三 job 并行；PR 全绿（分支保护需在仓库后台开启） |
+| `subgraph` | ✅ 已落地 | 100% | schema 9 实体 + 4 dataSource 映射（PrizePool/RngRelay/LiquidationPair/PrizeVault）；`subgraph:codegen && build` 全绿；84532 Studio 实例已部署并验证（draws 1–9 落库），端点见 P2-3；G4 关闭 |
+| CI | ✅ 已建立 | ~100% | [.github/workflows/ci.yml](../.github/workflows/ci.yml)：contracts（fmt+build+test+ABI 生成物 diff，覆盖 `packages/contracts` 与 `subgraph/abis`）/ frontend:build / keeper:build / subgraph（render+codegen+build+渲染产物同步校验）四 job 并行；PR 全绿（分支保护需在仓库后台开启） |
 
 > 完成度为综合评估（功能覆盖 + 验证证据 + 文档同步），非精确度量。
 
@@ -35,8 +35,10 @@
 |--------|------|------|
 | 合约编译 + 测试 | `forge test --root contracts` | **61 passed / 0 failed / 1 skipped**（14 个 test suite；`ForkStataYield` 因无 `BASE_RPC_URL` 预期 skip） |
 | 前端生产构建 | `pnpm frontend:build` | ✅ Next 16.3.6（Turbopack）编译通过，TypeScript 严格检查通过，7 个页面生成（含 `/`、`/vault`、`/prizes`、`/account`、`/draw/[drawId]`）；`DEPLOYMENTS[84532]` 解析通过 |
-| CI 流水线 | `.github/workflows/ci.yml`（push/PR 触发） | ✅ 三 job 并行：contracts（`forge fmt --check` + build + test + ABI 生成物无 diff）/ frontend:build / keeper:build；干净环境复验 61 passed / 0 failed / 1 skipped |
+| CI 流水线 | `.github/workflows/ci.yml`（push/PR 触发） | ✅ 四 job 并行：contracts（`forge fmt --check` + build + test + ABI 生成物无 diff，覆盖 `packages/contracts` 与 `subgraph/abis`）/ frontend:build / keeper:build / subgraph（render+codegen+build+`subgraph.yaml` 同步校验）；干净环境复验 61 passed / 0 failed / 1 skipped |
 | Base Sepolia 真实部署 + VRF 开奖 | 链上 `cast`/receipt 核验（2026-12-02） | ✅ 9 合约部署（YvType=stata）；`drawManager()==RngRelay`、`pendingRequestId()==0`；`requestDraw`（`0x233b…`）含 `DrawRequested`，VRF 回调（`0xf1ac…`）同一 receipt 含 `DrawFulfilled(drawId=1)`+`DrawAwarded(drawId=1, drawAmount=0)`，随机数一致；零损失/份额守恒成立。详见 [manual-e2e §7.2](./testing/manual-e2e-v2.1.md)；SSOT 已回填 `DEPLOYMENTS[84532]` |
+| subgraph 构建 | `pnpm subgraph:build` | ✅ `prepare`（mustache 渲染 84532）→ `codegen` → `build` 全绿；4 个 dataSource（PrizePool/RngRelay/LiquidationPair/PrizeVault）均编译出 wasm；`subgraph.yaml` 重渲染无 diff；`generated/` 与 `build/` 不入库 |
+| subgraph 本地端到端索引 | anvil 31337 + docker graph-node（手动，非 CI） | ✅ 存款/清算/开奖事件全部正确索引：`draws` drawId=1（drawAmount=99990739740833333292）；`drawRequests` 在 `DrawFulfilled` 回填 drawId=1+randomNumber、status=fulfilled；`liquidations` amountIn/amountOut 正确；`deposits` assets/shares=1e9；`vaultAccounts` 聚合 totalDeposited=1e9、depositCount=1；零地址 mint 的 `shareTransfers`；`protocolStates` drawManager=RngRelay；graph-node 日志无 mapping 错误 |
 
 合约测试套件明细（来自 `forge test` 实跑输出）：
 
@@ -103,15 +105,16 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 
 ### 3.5 subgraph
 
-**空脚手架**：[schema.graphql](../subgraph/schema.graphql) 仅占位注释，[subgraph.yaml](../subgraph/subgraph.yaml) `dataSources: []`。事件→实体的契约约定已在 [module-contracts.md §2](./architecture/module-contracts.md) 定义，落地时直接遵循。
+**已落地（P2-3）**：[schema.graphql](../subgraph/schema.graphql) 定义 9 个实体（Draw/PrizeClaim/DrawRequest/ProtocolState/Liquidation/Deposit/Withdrawal/VaultAccount/ShareTransfer），[subgraph.template.yaml](../subgraph/subgraph.template.yaml) 经 [prepare.mjs](../subgraph/prepare.mjs) 按目标链渲染出 `subgraph.yaml`，4 个 dataSource 覆盖全部合约事件。`abis/*.json` 由 `scripts/gen-abis.mjs` 与 TS ABI 同源单向生成；`networks.json` 是 `DEPLOYMENTS` 地址副本。事件→实体契约见 [module-contracts.md §2](./architecture/module-contracts.md)，实现细节见 [subgraph/ARCHITECTURE.md](../subgraph/ARCHITECTURE.md)。前端 P2-4 将从 `getContractEvents` 切换为查 subgraph。
 
 ### 3.6 CI
 
-已建立 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，`push` 到 `main` 与 `pull_request` 触发，三个并行 job：
+已建立 [.github/workflows/ci.yml](../.github/workflows/ci.yml)，`push` 到 `main` 与 `pull_request` 触发，四个并行 job：
 
-- **contracts**：安装 Foundry 工具链（钉 `1.5.1`，与本地一致，避免新版 stable 改变继承 invariant 的发现行为）→ 缓存 `contracts/lib`（cache key 钉在 `contracts/install-deps.sh` 的 sha256）→ `bash contracts/install-deps.sh`（缓存未命中时）→ `forge fmt --check` → `forge build` → `forge test` → 重新生成 ABI 并 `git diff --exit-code` 校验无漂移。
+- **contracts**：安装 Foundry 工具链（钉 `1.5.1`，与本地一致，避免新版 stable 改变继承 invariant 的发现行为）→ 缓存 `contracts/lib`（cache key 钉在 `contracts/install-deps.sh` 的 sha256）→ `bash contracts/install-deps.sh`（缓存未命中时）→ `forge fmt --check` → `forge build` → `forge test` → 重新生成 ABI 并 `git diff --exit-code -- packages/contracts/src/abis subgraph/abis` 校验无漂移。
 - **frontend**：node 22 + pnpm 10.33.0 → `pnpm install --frozen-lockfile` → `pnpm frontend:build`。
 - **keeper**：同上 → `pnpm keeper:build`。
+- **subgraph**：node 22 + pnpm → `pnpm install --frozen-lockfile` → `pnpm subgraph:build`（渲染 84532 清单 + codegen + 编译 wasm）→ `git diff --exit-code -- subgraph/subgraph.yaml` 校验渲染产物与模板同步。
 
 依赖安装的单一事实源是 [contracts/install-deps.sh](../contracts/install-deps.sh)，钉住 `forge-std@v1.9.6` / `openzeppelin-contracts@v5.0.0` / `chainlink=smartcontractkit/chainlink-evm@contracts-v1.5.0`（Chainlink 已将 Solidity 合约拆分到独立仓库 `smartcontractkit/chainlink-evm`，原 `smartcontractkit/chainlink` v2.x 无 `contracts/` 目录；该仓库 tag 命名为 `contracts-v<ver>`，`contracts-v1.5.0` 即 @chainlink/contracts 1.5.0，commit `86aa5a1d`；用 `chainlink=` 前缀装到 `lib/chainlink/`，与 `remappings.txt` 的 `@chainlink/contracts/=lib/chainlink/contracts/` 对齐），解决干净检出后 `contracts/lib/`（已 gitignore）缺失导致无法编译的可复现性缺口。无需任何密钥：fork 测试缺 `BASE_RPC_URL` 自动 skip，前端 build 有 env 兜底。
 
@@ -162,8 +165,8 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 | **G1** | 不变量 3（TWAB 只读追溯）无自动化 fuzz | ✅ 已修复（P0-1） | 新增 [InvariantsHandler.t.sol](../contracts/test/InvariantsHandler.t.sol) handler 状态机 fuzz：3 条不变量 × Simple/Observation 双实现各 256 runs，已 mutator 校验非空；[contracts/ARCHITECTURE.md](../contracts/ARCHITECTURE.md) "待补"已更新 |
 | **G2** | keeper 未实现 | ✅ 已修复（P2-2） | 收益清算循环（P2-1）与到期开奖循环（P2-2）均已实现并端到端验证；清算与开奖均无许可、自动运行，无人值守场景闭环（M0 无退避/Gas bump，主网前评估） |
 | **G3** | M0 集成"测试网运行"无落地证据 | ✅ 已修复（P1） | Base Sepolia 真实部署 9 合约（YvType=stata）+ 真实 VRF v2.5 回调开奖验证通过（`DrawFulfilled`/`DrawAwarded`，drawId 0→1）；`DEPLOYMENTS[84532]` 已回填；执行记录见 [manual-e2e §7.2](./testing/manual-e2e-v2.1.md) |
-| **G4** | subgraph 未实现 | 🟠 中高 | 前端历史数据靠 `getContractEvents`，仅 anvil 可用；测试网/主网必然再撞 eth_getLogs 区块范围限制（0.3.2.2 已修过一次） |
-| **G5** | 无 CI | ✅ 已修复（P0-3） | [.github/workflows/ci.yml](../.github/workflows/ci.yml) 三 job 覆盖 contracts/frontend/keeper 防回归；[contracts/install-deps.sh](../contracts/install-deps.sh) 钉住依赖版本解决干净检出无法编译；"PR 必须全绿"的分支保护需在 GitHub 仓库后台手动开启 |
+| **G4** | subgraph 未实现 | ✅ 已修复（P2-3） | schema 9 实体 + 4 dataSource 映射落地，`subgraph:codegen && build` 全绿；`abis/*.json` 与 TS ABI 同源生成、`networks.json` 为 `DEPLOYMENTS` 副本，CI 校验无漂移；84532 Studio 实例已部署并验证（从 startBlock 回扫至链头，draws 1–9 落库、drawRequests.drawId 回填正确，端点见 P2-3）。前端 P2-4 切换后即完全摆脱 `getContractEvents` 的区块范围限制 |
+| **G5** | 无 CI | ✅ 已修复（P0-3） | [.github/workflows/ci.yml](../.github/workflows/ci.yml) 四 job 覆盖 contracts/frontend/keeper/subgraph 防回归；[contracts/install-deps.sh](../contracts/install-deps.sh) 钉住依赖版本解决干净检出无法编译；"PR 必须全绿"的分支保护需在 GitHub 仓库后台手动开启 |
 | **G6** | 文档漂移 | ✅ 已修复（P0-2） | [overview.md](./architecture/overview.md) 已更新为 VRF 已集成 + 收益源三档回退；[docs/README.md](./README.md) ADR 索引已含 ADR-0005；全仓 grep 无"不做 VRF"残留矛盾 |
 | **G7** | M1/M2/M3 未开始 | — | 审计、主网上线（M1）；多资产/多 vault/Claimer/自动派奖（M2）；无许可 vault factory + PFDA（M3）。见 PRD 第 11 节 |
 
@@ -171,7 +174,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 
 ## 7. 下一步规划（P0–P3）
 
-对照 PRD 第 11 节里程碑，**M0 已完成**（P0 安全加固 + P1 测试网落地均已落地，缺口 G1/G3/G5/G6 关闭）；当前进入 **P2 自动化补全（keeper + subgraph）** 阶段，为 M1 审计上线做准备。
+对照 PRD 第 11 节里程碑，**M0 已完成**（P0 安全加固 + P1 测试网落地均已落地，缺口 G1/G3/G5/G6 关闭）；**P2 自动化补全** 中 keeper（P2-1/P2-2）与 subgraph（P2-3）均已落地，缺口 G4 关闭，仅剩 P2-4（前端切换到 subgraph），为 M1 审计上线做准备。
 
 ### P0 · M0 安全加固与文档对齐（1–2 天，本地，无外部依赖）
 
@@ -179,7 +182,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 |---|------|----------|
 | ✅ P0-1 | 不变量 3 fuzz + 真正的状态机 handler fuzz | 已完成：新增 `InvariantsHandler.t.sol` handler 测试，3 条不变量 × Simple/Observation 双实现各 256 runs 通过，已 mutator 校验非空 |
 | ✅ P0-2 | 修正文档漂移 | 已完成：[overview.md](./architecture/overview.md) 更新为 VRF 已集成 + 收益源三档回退；[docs/README.md](./README.md) ADR 索引已含 ADR-0005；grep 全仓无"不做 VRF"残留矛盾 |
-| ✅ P0-3 | 建立 CI 流水线 | 已完成：`.github/workflows/ci.yml` 三 job（contracts fmt/build/test/ABI diff + frontend:build + keeper:build）；`contracts/install-deps.sh` 钉住依赖（chainlink-evm 仓库修正）；干净环境复验 58 passed / 1 skipped；分支保护需仓库后台开启 |
+| ✅ P0-3 | 建立 CI 流水线 | 已完成：`.github/workflows/ci.yml` 四 job（contracts fmt/build/test/ABI diff + frontend:build + keeper:build + subgraph render/codegen/build）；`contracts/install-deps.sh` 钉住依赖（chainlink-evm 仓库修正）；干净环境复验 58 passed / 1 skipped；分支保护需仓库后台开启 |
 
 ### P1 · M0 集成落地——真实测试网跑通（1 天，需测试网资源）✅ 已完成（2026-12-02）
 
@@ -195,7 +198,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 |---|------|----------|------|
 | ✅ P2-1 | keeper 清算循环 | 已完成：接入 SDK（workspace 依赖，运行时走 tsx）；轮询出价清算 + auto-approve（amountIn + 5% 余量）+ `Liquidation` 事件解析；`withRetry` 指数退避；in-flight 锁 + SIGTERM 优雅退出（drain 3s）；`tsc --noEmit` 通过；anvil 端到端实跑 swap 成功 + Base Sepolia 启动冒烟通过；dry-run 只读模式 | P1-1 |
 | ✅ P2-2 | keeper 开奖循环 | 已完成：轮询 `nextDrawStart()` 到点调 `requestDraw()`；监控 `pendingRequestId` 生命周期，通过 `nextDrawStart` 推进区分 `DrawFulfilled`/`DrawFailed`（失败告警去重，M0 仍重试无退避）；与清算循环共用 runner/in-flight 锁/dry-run；tsc 通过 + anvil E2E 验证（warp 到期→自动 requestDraw→手动 fulfill→nextDrawStart 推进） | P2-1 |
-| P2-3 | subgraph 落地 | 按 [module-contracts.md §2](./architecture/module-contracts.md) 实现 schema 与映射；`subgraph:codegen && build` 通过；部署一个实例 | P1-1 |
+| ✅ P2-3 | subgraph 落地 | 已完成：9 实体 schema + 4 dataSource 映射（PrizePool/RngRelay/LiquidationPair/PrizeVault）；`prepare`(mustache 多链渲染) + `codegen` + `build` 全绿，4 个 wasm 产出；`abis/*.json` 由 gen-abis 同源生成、`networks.json` 为 DEPLOYMENTS 副本，CI 校验无漂移；84532 startBlock=65553079（创建块前推）。**部署/验证**：本地 graph-node 端到端已通过（anvil 31337 + docker 栈：postgres 须 C locale、graph-node 钉 v0.38.0、ethereum→host.docker.internal:8545）——存款/清算/开奖事件全部正确索引，drawId=1 落库、DrawRequest.drawId 在 `DrawFulfilled` 回填、VaultAccount 聚合、零地址 mint 的 Transfer 均正确，无 mapping 错误。84532 Studio 实例**已部署并验证**：`graph deploy prize-savings` → <https://thegraph.com/studio/subgraph/prize-savings>，查询端点 <https://api.studio.thegraph.com/query/1758189/prize-savings/0.1.0>；从 startBlock=65553079 回扫至链头，draws 1–9 正确落库、drawRequests.drawId 在 `DrawFulfilled` 回填、protocolState.drawManager=RngRelay，无 mapping 错误（runbook 见 [subgraph/ARCHITECTURE.md](../subgraph/ARCHITECTURE.md)） | P1-1 |
 | P2-4 | 前端切换到 subgraph | `useDraws` 从 `getContractEvents` 改查 subgraph；保留零地址 `enabled:false` 守卫 | P2-3 |
 
 ### P3 · M1 审计与上线（按需，依赖 P0–P2 完成）

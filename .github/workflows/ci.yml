@@ -48,7 +48,7 @@ jobs:
         run: |
           forge build --root contracts
           node scripts/gen-abis.mjs
-          git diff --exit-code -- packages/contracts/src/abis
+          git diff --exit-code -- packages/contracts/src/abis subgraph/abis
 
   frontend:
     name: Frontend build
@@ -91,3 +91,27 @@ jobs:
 
       - name: Build keeper
         run: pnpm keeper:build
+
+  subgraph:
+    name: Subgraph codegen / build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Render manifest (84532) + codegen + build
+        run: pnpm subgraph:build
+
+      - name: Verify rendered subgraph.yaml is in sync with template
+        run: git diff --exit-code -- subgraph/subgraph.yaml

@@ -1,2 +1,117 @@
 # Prize Savings subgraph schema
-# 脚手架占位：实体（Draw / Winner / Vault / Contribution 等）与映射逻辑待实现。
+#
+# 金额一律存 BigInt!（token 最小单位整数，避免精度损失），展示侧再按小数位格式化。
+# 时间戳/区块号用 BigInt!，交易哈希用 Bytes!。
+# 实体 id 约定见各实体注释；事件 → 实体契约见 docs/architecture/module-contracts.md §2。
+
+type Draw @entity {
+  "drawId 字符串形式（uint32）"
+  id: ID!
+  drawId: Int!
+  "VRF 回调产生的随机数（与 DrawFulfilled 一致）"
+  winningRandomNumber: BigInt!
+  "本期奖池金额（raw，PRIZE 最小单位）；首笔 offset 窗口在过去时为 0"
+  drawAmount: BigInt!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  txHash: Bytes!
+  "该期所有领奖记录（反向派生）"
+  claims: [PrizeClaim!]! @derivedFrom(field: "draw")
+  "触发该期开奖的 VRF 请求（DrawFulfilled 回填）"
+  request: DrawRequest
+}
+
+type PrizeClaim @entity {
+  "格式 {drawId}-{tier}-{winner}-{logIndex}，保证同笔多领奖唯一"
+  id: ID!
+  draw: Draw!
+  drawId: Int!
+  tier: Int!
+  winner: Bytes!
+  amount: BigInt!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  txHash: Bytes!
+}
+
+type DrawRequest @entity {
+  "VRF requestId 的十进制字符串（uint256）"
+  id: ID!
+  requestId: BigInt!
+  "DrawRequested 时尚未知，DrawFulfilled 才回填"
+  drawId: Int
+  "pending | fulfilled | failed"
+  status: String!
+  "回调随机数（fulfilled/failed 时填）"
+  randomNumber: BigInt
+  "关联的 Draw（fulfilled 时填）"
+  draw: Draw
+  requestedAt: BigInt!
+  fulfilledAt: BigInt
+}
+
+type ProtocolState @entity {
+  "单例，固定 id='1'"
+  id: ID!
+  drawManager: Bytes!
+  updatedAt: BigInt!
+}
+
+type Liquidation @entity {
+  "格式 {txHash}-{logIndex}"
+  id: ID!
+  sender: Bytes!
+  receiver: Bytes!
+  amountIn: BigInt!
+  amountOut: BigInt!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  txHash: Bytes!
+}
+
+type Deposit @entity {
+  "格式 {txHash}-{logIndex}"
+  id: ID!
+  caller: Bytes!
+  owner: Bytes!
+  assets: BigInt!
+  shares: BigInt!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  txHash: Bytes!
+}
+
+type Withdrawal @entity {
+  "格式 {txHash}-{logIndex}"
+  id: ID!
+  caller: Bytes!
+  receiver: Bytes!
+  owner: Bytes!
+  assets: BigInt!
+  shares: BigInt!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  txHash: Bytes!
+}
+
+type VaultAccount @entity {
+  "owner 地址（小写 hex）"
+  id: ID!
+  owner: Bytes!
+  totalDeposited: BigInt!
+  totalWithdrawn: BigInt!
+  depositCount: Int!
+  withdrawalCount: Int!
+  lastActive: BigInt!
+}
+
+type ShareTransfer @entity {
+  "格式 {txHash}-{logIndex}；份额转账流水（含 mint/burn）"
+  id: ID!
+  from: Bytes!
+  to: Bytes!
+  value: BigInt!
+  timestamp: BigInt!
+  blockNumber: BigInt!
+  txHash: Bytes!
+}

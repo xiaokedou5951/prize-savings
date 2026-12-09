@@ -3,9 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "codegen": "graph codegen",
-    "build": "graph build",
-    "deploy": "graph deploy --node https://api.studio.thegraph.com/deploy/"
+    "render": "node prepare.mjs",
+    "codegen": "node prepare.mjs && graph codegen",
+    "build": "node prepare.mjs && graph codegen && graph build",
+    "deploy": "node prepare.mjs && graph deploy"
   },
   "dependencies": {
     "@graphprotocol/graph-ts": "^0.38.0"
@@ -13,6 +14,7 @@
   "devDependencies": {
     "@graphprotocol/graph-cli": "^0.96.0",
     "@types/node": "^20",
+    "mustache": "^4.2.0",
     "typescript": "^5"
   }
 }
