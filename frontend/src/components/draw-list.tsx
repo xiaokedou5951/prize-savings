@@ -6,10 +6,11 @@ import { useTokens } from "@/hooks/use-tokens";
 import { formatToken } from "@/lib/format";
 
 export function DrawList() {
-  const { data: draws, isLoading } = useDraws();
+  const { data: draws, isLoading, isError } = useDraws();
   const tokens = useTokens();
 
   if (isLoading) return <p className="text-sm text-zinc-500">加载中…</p>;
+  if (isError) return <p className="text-sm text-zinc-500">开奖数据加载失败，请稍后重试。</p>;
   if (!draws?.length) return <p className="text-sm text-zinc-500">暂无开奖记录。</p>;
 
   return (

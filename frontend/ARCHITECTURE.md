@@ -31,7 +31,7 @@ Provider 装配在 [providers.tsx](src/app/providers.tsx)：`WagmiProvider → Q
 | `usePrizeVault` | totalAssets/totalSupply/可清算额/我的份额 | multicall + 单读 |
 | `usePrizePool` | 下期开奖时间、奖池余额、3 档名额/占比/预估单份 | 一个 9 项 multicall |
 | `useTwab` | 当前周期用户 TWAB、总 TWAB、中奖概率 | 配置读 + TWAB 读两段式 |
-| `useDraws` | 历史开奖与领取记录 | `getContractEvents`（5s 轮询） |
+| `useDraws` | 历史开奖与领取记录 | subgraph GraphQL（5s 轮询） |
 | `useDeposit` / `useWithdraw` / `useClaim` | 写交易状态机 | `writeContractAsync` + 回执等待 |
 
 读路径默认 `allowFailure: false` 直接拿解码数组；写路径在 hook 内维护显式状态机（approving → waiting → success/error），组件只渲染状态文案。
@@ -41,12 +41,12 @@ Provider 装配在 [providers.tsx](src/app/providers.tsx)：`WagmiProvider → Q
 - **Next.js 16 有破坏性变更**：写代码前先翻 `node_modules/next/dist/docs/`，并遵循 [AGENTS.md](AGENTS.md) 的弃用提示；`params`/`searchParams` 是 Promise。
 - **BigInt**：Next 的类型检查目标低于 ES2020，代码内一律用 `BigInt(0)` 而非 `0n` 字面量。
 - **ABI 不准手写**：只能从 `@prize-savings/contracts` 导入；workspace 包以 TS 源码直编（`main/types → src/index.ts`），靠 `next.config.ts` 的 `transpilePackages` 转译。
-- **历史数据直读链上事件**：subgraph 就位前用 viem `getContractEvents`（不是已删 `abi/eventName` 参数的 `getLogs`），仅适用 anvil；subgraph 落地后需替换 `useDraws`。
+- **历史数据查 subgraph**：`useDraws` 走 subgraph GraphQL（端点取自 `Deployment.subgraphUrl`，可用 `NEXT_PUBLIC_SUBGRAPH_URL` 覆盖），不再用 `getContractEvents` 直读链上事件。本地 anvil 想看开奖历史需起 graph-node 栈或设 `NEXT_PUBLIC_CHAIN_ID=84532` 连 Studio。
 - 所有地址占位为零地址时查询 hook 必须 `enabled: false`，避免对零合约发请求。
 
 ## 环境变量与命令
 
-见 [.env.example](.env.example)（`NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`、链配置、7 个地址覆盖）。
+见 [.env.example](.env.example)（`NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`、链配置、7 个地址覆盖、subgraph 端点覆盖）。
 
 ```bash
 pnpm frontend:dev       # 开发

@@ -1,8 +1,6 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { usePublicClient } from "wagmi";
-import { prizePoolAbi } from "@prize-savings/contracts";
 import { useDeployment } from "./use-deployment";
 
 export interface DrawClaim {
@@ -18,56 +16,70 @@ export interface Draw {
   claims: DrawClaim[];
 }
 
-/**
- * 链上拉取历史开奖与中奖记录（anvil 支持 getLogs；倒序返回）。
- *
- * 注意：anvil fork（如 Base Sepolia 本地 fork）的 eth_getLogs 有区块范围上限
- * （默认 50000），fromBlock=0 会报 "exceed maximum block range"。
- * 因此取最新区块号，fromBlock = max(0, latest - 49999)，卡在范围内。
- * 本地 anvil（31337）latest 很小，等效于从 0 开始扫描。
- */
-const MAX_LOG_BLOCK_RANGE = BigInt(49999);
+/** subgraph `Draw` 实体的 GraphQL 返回形状（金额/随机数字段序列化为字符串）。 */
+interface SubgraphDrawRow {
+  drawId: number;
+  winningRandomNumber: string;
+  drawAmount: string;
+  claims: { winner: string; tier: number; amount: string }[];
+}
 
+const DRAWS_QUERY = `
+  query Draws {
+    draws(orderBy: drawId, orderDirection: desc, first: 1000) {
+      drawId
+      winningRandomNumber
+      drawAmount
+      claims {
+        winner
+        tier
+        amount
+      }
+    }
+  }
+`;
+
+/**
+ * 从 subgraph 拉取历史开奖与中奖记录（倒序）。
+ *
+ * 说明：
+ * - 金额/随机数是 The Graph `BigInt!` 标量，序列化为字符串，须 `BigInt()` 解析。
+ * - GraphQL 出错时响应体只有 `{ errors: [...] }`，`data` 键整体缺失，须先判 errors。
+ * - `first: 1000` 为单次上限，超出需 `skip` 分页（MVP 远未达）。
+ * - 领取后 subgraph 有索引延迟，列表可能短暂滞后于链上。
+ */
 export function useDraws() {
   const d = useDeployment();
-  const publicClient = usePublicClient();
-  const pool = d?.prizePool;
+  const url = d?.subgraphUrl;
 
   return useQuery({
-    queryKey: ["draws", pool],
+    queryKey: ["draws", url, d?.prizePool],
     queryFn: async () => {
-      if (!publicClient || !pool) return [] as Draw[];
-      const latest = await publicClient.getBlockNumber();
-      const fromBlock = latest > MAX_LOG_BLOCK_RANGE ? latest - MAX_LOG_BLOCK_RANGE : BigInt(0);
-      const [awards, claims] = await Promise.all([
-        publicClient.getContractEvents({
-          address: pool,
-          abi: prizePoolAbi,
-          eventName: "DrawAwarded",
-          fromBlock,
-          strict: true,
-        }),
-        publicClient.getContractEvents({
-          address: pool,
-          abi: prizePoolAbi,
-          eventName: "PrizeClaimed",
-          fromBlock,
-          strict: true,
-        }),
-      ]);
-
-      const draws = new Map<number, Draw>();
-      for (const log of awards) {
-        const { drawId, winningRandomNumber, drawAmount } = log.args;
-        draws.set(drawId, { drawId, winningRandomNumber, drawAmount, claims: [] });
+      if (!url) return [] as Draw[];
+      const res = await fetch(url, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ query: DRAWS_QUERY }),
+      });
+      const body = await res.json();
+      if (!res.ok || body.errors?.length) {
+        throw new Error(body.errors?.[0]?.message ?? "subgraph error");
       }
-      for (const log of claims) {
-        const { drawId, tier, winner, amount } = log.args;
-        draws.get(drawId)?.claims.push({ winner, tier, amount });
-      }
-      return [...draws.values()].sort((x, y) => y.drawId - x.drawId);
+      const rows = (body.data?.draws ?? []) as SubgraphDrawRow[];
+      return rows
+        .map<Draw>((row) => ({
+          drawId: row.drawId,
+          winningRandomNumber: BigInt(row.winningRandomNumber),
+          drawAmount: BigInt(row.drawAmount),
+          claims: row.claims.map((c) => ({
+            winner: c.winner as `0x${string}`,
+            tier: c.tier,
+            amount: BigInt(c.amount),
+          })),
+        }))
+        .sort((a, b) => b.drawId - a.drawId);
     },
-    enabled: !!publicClient && !!pool,
+    enabled: !!d && !!url,
     refetchInterval: 5000,
   });
 }

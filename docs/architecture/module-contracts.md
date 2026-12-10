@@ -16,9 +16,10 @@ flowchart LR
     IDX -.未来.-> KP["keeper"]
     SG --> SUBGRAPH["subgraph.yaml dataSources<br/>prepare.mjs 渲染"]
     NET --> SUBGRAPH
+    SUBGRAPH -.查询.-> FE
 ```
 
-图注：上游只有 `contracts/` 一个事实源；TS 侧只允许消费 `@prize-savings/contracts` 的导出，禁止在业务代码内联手写 ABI。`subgraph/abis/*.json` 与 TS ABI 同源（都从 `contracts/out` 抽 `abi` 数组），由同一脚本单向产出；`subgraph/networks.json` 是 `DEPLOYMENTS` 地址的副本（见 §2 副本链路说明）。
+图注：上游只有 `contracts/` 一个事实源；TS 侧只允许消费 `@prize-savings/contracts` 的导出，禁止在业务代码内联手写 ABI。`subgraph/abis/*.json` 与 TS ABI 同源（都从 `contracts/out` 抽 `abi` 数组），由同一脚本单向产出；`subgraph/networks.json` 是 `DEPLOYMENTS` 地址的副本（见 §2 副本链路说明）。前端历史开奖/领取数据另经运行中的 subgraph 查询服务读取，端点由 `DEPLOYMENTS.subgraphUrl` 提供（P2-4）。
 
 **再生成（一条命令）**：仓库根执行 `pnpm contracts:abis`，会先 `forge build` 再运行 [scripts/gen-abis.mjs](../../scripts/gen-abis.mjs) 覆盖写出 5 个 TS ABI 文件 **外加 4 个 subgraph 用的原始 JSON ABI**（PrizeVault / PrizePool / LiquidationPair / RngRelay）；`erc20Abi` 是手写最小集不在生成范围内。生成器输出是确定性的（`JSON.stringify(abi, null, 2)`），接口未变时重跑不应产生 diff，CI 对 `packages/contracts/src/abis` 与 `subgraph/abis` 两个目录都做 `git diff --exit-code` 校验。
 
@@ -60,7 +61,7 @@ subgraph **已落地（P2-3）**：[schema.graphql](../../subgraph/schema.graphq
 >
 > **副本链路**：`subgraph/abis/*.json` 由 `scripts/gen-abis.mjs` 从 `contracts/out` 单向生成（与 TS ABI 同源）；`subgraph/networks.json` 的地址/startBlock 是 `DEPLOYMENTS` 的副本——改地址或事件时须同 PR 同步这三处（生成器重跑 + `subgraph.yaml` 重新渲染），CI 会校验无 diff。
 >
-> 前端的开奖/领取历史当前仍用 viem `getContractEvents` 直读（见 [use-draws.ts](../../frontend/src/hooks/use-draws.ts)），P2-4 将切换为查 subgraph（仅 anvil/低区块量场景直读可用）。
+> 前端的开奖/领取历史已切换为查 subgraph（见 [use-draws.ts](../../frontend/src/hooks/use-draws.ts)），端点取自 `DEPLOYMENTS.subgraphUrl`（可用 `NEXT_PUBLIC_SUBGRAPH_URL` 覆盖），不再用 `getContractEvents` 直读。
 
 ## 3. keeper ↔ 合约交互面
 
@@ -98,6 +99,6 @@ keeper 不直接触碰 PrizeVault 的资金路径，只经由 `LiquidationPair` 
 
 ## 4. 前端消费约定
 
-- 只读批量请求统一走 wagmi `useReadContracts`（multicall），写交易走 `useWriteContract` + `waitForTransactionReceipt`，hooks 清单见 [frontend/ARCHITECTURE.md](../../frontend/ARCHITECTURE.md)。
+- 只读批量请求统一走 wagmi `useReadContracts`（multicall），写交易走 `useWriteContract` + `waitForTransactionReceipt`，hooks 清单见 [frontend/ARCHITECTURE.md](../../frontend/ARCHITECTURE.md)。唯一例外：历史开奖/领取数据走 subgraph GraphQL（端点取自 `Deployment.subgraphUrl`，env `NEXT_PUBLIC_SUBGRAPH_URL` 可覆盖），不走链上 `getContractEvents`。
 - viem 类型映射：`uint8/uint32 → number`、`uint256/address` 之外的动态类型按 viem 默认；所有 `uint256` 以 `bigint` 处理，UI 层经 [format.ts](../../frontend/src/lib/format.ts) 格式化。
 - 链与地址：`chains = [foundry, baseSepolia]`，`NEXT_PUBLIC_CHAIN_ID` 选择默认链（31337 / 84532，见 [chains.ts](../../frontend/src/lib/config/chains.ts)）；地址解析经 `useDeployment()`（env 覆盖 → `DEPLOYMENTS`），零地址占位或 `DEPLOYMENTS[84532]` 未回填时各查询 hook 整体 `enabled: false`。

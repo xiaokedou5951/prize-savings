@@ -9,6 +9,8 @@ export interface Deployment {
   vrfCoordinator: `0x${string}`;
   prizeVault: `0x${string}`;
   liquidationPair: `0x${string}`;
+  /** 该链 subgraph 查询端点（可选，前端历史开奖/领取数据用）。 */
+  subgraphUrl?: string;
 }
 
 /**
@@ -38,6 +40,7 @@ export const DEPLOYMENTS: Record<number, Deployment> = {
     vrfCoordinator: "0x5FC8d32690cc91D4c39d9d3abcBD16989F875707",
     prizeVault: "0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6",
     liquidationPair: "0x8A791620dd6260079BF849Dc5567aDC3F2FdC318",
+    subgraphUrl: "http://localhost:8000/subgraphs/name/prize-savings/graphql",
   },
   84532: {
     chainId: 84532,
@@ -50,6 +53,7 @@ export const DEPLOYMENTS: Record<number, Deployment> = {
     vrfCoordinator: "0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE",
     prizeVault: "0xfE07F79A8BB3881b9DC06Ae46b508624a31013EB",
     liquidationPair: "0x8Cc88e85ca6196c6cef44C2Efa4298fb929B34d8",
+    subgraphUrl: "https://api.studio.thegraph.com/query/1758189/prize-savings/0.1.0",
   },
 };
 
@@ -70,6 +74,7 @@ function envDeployment(): Partial<Deployment> {
     vrfCoordinator: envAddress(process.env.NEXT_PUBLIC_VRF_COORDINATOR),
     prizeVault: envAddress(process.env.NEXT_PUBLIC_PRIZE_VAULT),
     liquidationPair: envAddress(process.env.NEXT_PUBLIC_LIQUIDATION_PAIR),
+    subgraphUrl: process.env.NEXT_PUBLIC_SUBGRAPH_URL || undefined,
   };
 }
 
@@ -84,7 +89,7 @@ export function getDeployment(chainId: number): Deployment {
 
   if (!base) {
     const missing = (Object.keys(env) as (keyof Deployment)[]).filter(
-      (k) => k !== "chainId" && !env[k],
+      (k) => k !== "chainId" && k !== "subgraphUrl" && !env[k],
     );
     if (missing.length) {
       throw new Error(
@@ -102,6 +107,7 @@ export function getDeployment(chainId: number): Deployment {
       vrfCoordinator: env.vrfCoordinator!,
       prizeVault: env.prizeVault!,
       liquidationPair: env.liquidationPair!,
+      subgraphUrl: env.subgraphUrl,
     };
   }
 
@@ -116,5 +122,6 @@ export function getDeployment(chainId: number): Deployment {
     vrfCoordinator: env.vrfCoordinator ?? base.vrfCoordinator,
     prizeVault: env.prizeVault ?? base.prizeVault,
     liquidationPair: env.liquidationPair ?? base.liquidationPair,
+    subgraphUrl: env.subgraphUrl ?? base.subgraphUrl,
   };
 }
