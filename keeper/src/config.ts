@@ -11,6 +11,13 @@ export interface KeeperConfig {
   pollIntervalMs: number;
   maxAmountOut?: bigint;
   dryRun: boolean;
+  // DrawFailed 退避
+  drawBackoffBaseMs: number;
+  drawBackoffCapMs: number;
+  // 卡住交易的 gas bump
+  gasBumpMultiplier: number;
+  gasBumpMaxAttempts: number;
+  gasBumpPerAttemptTimeoutMs: number;
 }
 
 function requireEnv(name: string): string {
@@ -32,6 +39,15 @@ function parsePositiveInt(name: string, v: string | undefined, fallback: number)
   return n;
 }
 
+function parsePositiveNumber(name: string, v: string | undefined, fallback: number): number {
+  if (v === undefined) return fallback;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new Error(`${name} must be a positive number, got: ${v}`);
+  }
+  return n;
+}
+
 function parseOptionalBigInt(name: string, v: string | undefined): bigint | undefined {
   if (v === undefined || v === "") return undefined;
   if (!/^\d+$/.test(v)) {
@@ -45,6 +61,12 @@ export function loadConfig(): KeeperConfig {
   if (!/^0x[0-9a-fA-F]{64}$/.test(privateKey)) {
     throw new Error("PRIVATE_KEY must be a 0x-prefixed 32-byte (64 hex chars) private key");
   }
+  const gasBumpMultiplier = parsePositiveNumber("GAS_BUMP_MULTIPLIER", process.env.GAS_BUMP_MULTIPLIER, 1.5);
+  if (gasBumpMultiplier <= 1.1) {
+    throw new Error(
+      `GAS_BUMP_MULTIPLIER must be > 1.1 (replacement tx requires >=110% of prior fee), got: ${gasBumpMultiplier}`,
+    );
+  }
   return {
     rpcUrl: requireEnv("RPC_URL"),
     privateKey: privateKey as `0x${string}`,
@@ -55,5 +77,14 @@ export function loadConfig(): KeeperConfig {
     ),
     maxAmountOut: parseOptionalBigInt("LIQUIDATION_MAX_AMOUNT_OUT", process.env.LIQUIDATION_MAX_AMOUNT_OUT),
     dryRun: parseBool(process.env.LIQUIDATION_DRY_RUN),
+    drawBackoffBaseMs: parsePositiveInt("DRAW_BACKOFF_BASE_MS", process.env.DRAW_BACKOFF_BASE_MS, 60_000),
+    drawBackoffCapMs: parsePositiveInt("DRAW_BACKOFF_CAP_MS", process.env.DRAW_BACKOFF_CAP_MS, 1_800_000),
+    gasBumpMultiplier,
+    gasBumpMaxAttempts: parsePositiveInt("GAS_BUMP_MAX_ATTEMPTS", process.env.GAS_BUMP_MAX_ATTEMPTS, 3),
+    gasBumpPerAttemptTimeoutMs: parsePositiveInt(
+      "GAS_BUMP_PER_ATTEMPT_TIMEOUT_MS",
+      process.env.GAS_BUMP_PER_ATTEMPT_TIMEOUT_MS,
+      90_000,
+    ),
   };
 }

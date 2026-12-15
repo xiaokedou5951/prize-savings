@@ -1,6 +1,6 @@
 import { createPublicClient, createWalletClient, http, defineChain, type Chain } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
-import { baseSepolia, foundry } from "viem/chains";
+import { base, baseSepolia, foundry } from "viem/chains";
 import { getDeployment } from "@prize-savings/contracts";
 
 /**
@@ -9,6 +9,7 @@ import { getDeployment } from "@prize-savings/contracts";
  * 已知链用官方预设；未知链兜底 defineChain（仅保证 tx 序列化可用，不保证费率最优）。
  */
 function resolveChain(chainId: number, rpcUrl: string): Chain {
+  if (chainId === base.id) return base;
   if (chainId === baseSepolia.id) return baseSepolia;
   if (chainId === foundry.id) return foundry;
   return defineChain({

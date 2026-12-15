@@ -1,6 +1,7 @@
 import { parseEventLogs } from "viem";
 import { liquidationPairAbi, erc20Abi } from "@prize-savings/contracts";
 import { withRetry } from "./retry.js";
+import { sendContractTxWithBump } from "./gas.js";
 import { log, warn } from "./logger.js";
 import type { KeeperConfig } from "./config.js";
 import type { Clients } from "./clients.js";
@@ -13,8 +14,6 @@ export interface LiquidationContext {
 // approve 给本次预估 amountIn 加 5% 余量，缓解 read→write 间价格上涨导致 approve 不足而 revert（TOCTOU）。
 const APPROVE_MARGIN_NUM = 105n;
 const APPROVE_MARGIN_DEN = 100n;
-
-const RECEIPT_TIMEOUT_MS = 120_000;
 
 function minBigInt(a: bigint, b: bigint): bigint {
   return a < b ? a : b;
@@ -32,7 +31,7 @@ function minBigInt(a: bigint, b: bigint): bigint {
  */
 export async function runLiquidationTick(ctx: LiquidationContext): Promise<void> {
   const { clients, config } = ctx;
-  const { publicClient, walletClient, deployment, keeperAddress } = clients;
+  const { publicClient, deployment, keeperAddress } = clients;
   const pair = deployment.liquidationPair;
 
   const available = await withRetry(() =>
@@ -94,27 +93,29 @@ export async function runLiquidationTick(ctx: LiquidationContext): Promise<void>
 
   if (allowance < amountIn) {
     const approveAmount = (amountIn * APPROVE_MARGIN_NUM) / APPROVE_MARGIN_DEN;
-    const approveHash = await withRetry(() =>
-      walletClient.writeContract({
+    const { hash: approveHash } = await sendContractTxWithBump(
+      clients,
+      {
         address: tokenIn,
         abi: erc20Abi,
         functionName: "approve",
         args: [pair, approveAmount],
-      }),
+      },
+      config,
     );
-    await publicClient.waitForTransactionReceipt({ hash: approveHash, timeout: RECEIPT_TIMEOUT_MS });
     log(`[liquidation] approved ${approveAmount} prize to pair (tx ${approveHash})`);
   }
 
-  const swapHash = await withRetry(() =>
-    walletClient.writeContract({
+  const { hash: swapHash, receipt } = await sendContractTxWithBump(
+    clients,
+    {
       address: pair,
       abi: liquidationPairAbi,
       functionName: "swapExactAmountOut",
       args: [amountOut, keeperAddress],
-    }),
+    },
+    config,
   );
-  const receipt = await publicClient.waitForTransactionReceipt({ hash: swapHash, timeout: RECEIPT_TIMEOUT_MS });
 
   const decoded = parseEventLogs({ abi: liquidationPairAbi, logs: receipt.logs });
   const event = decoded.find((evt) => evt.eventName === "Liquidation");

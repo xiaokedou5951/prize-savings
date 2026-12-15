@@ -187,6 +187,11 @@ VRF_SUB_ID=<VRF subscription id> \
 | `LIQUIDATION_POLL_INTERVAL_MS` | 否 | 轮询间隔毫秒，默认 `15000` |
 | `LIQUIDATION_MAX_AMOUNT_OUT` | 否 | 单次清算上限（raw tokenOut 单位，字符串）；不设 = 全额清算 |
 | `LIQUIDATION_DRY_RUN` | 否 | `true` 时只读：跳过所有写交易（清算 `approve`/`swap` + 开奖 `requestDraw`），仅打印意图；首次上线 / 换链必跑 |
+| `DRAW_BACKOFF_BASE_MS` | 否 | DrawFailed 退避起始延迟，默认 `60000`（1min） |
+| `DRAW_BACKOFF_CAP_MS` | 否 | DrawFailed 退避上限，默认 `1800000`（30min） |
+| `GAS_BUMP_MULTIPLIER` | 否 | 卡住交易的提费倍率，默认 `1.5`，必须 > 1.1（replacement 规则） |
+| `GAS_BUMP_MAX_ATTEMPTS` | 否 | 最大 bump 次数，默认 `3` |
+| `GAS_BUMP_PER_ATTEMPT_TIMEOUT_MS` | 否 | 每次 attempt 等确认的超时，默认 `90000`（90s） |
 
 ### 合约脚本与测试（forge 环境变量）
 
@@ -301,7 +306,7 @@ M0 无 Dockerfile，以常驻进程方式运行（任选其一）：
 
 ### 已知限制（M0）
 
-- 单实例 + 串行：M0 单 keeper 进程；draw 与清算同 tick 串行（draw 在前），draw 的 receipt 等待（最长 120s）会延迟该 tick 的清算。多实例重复请求会 revert `RngRelayRequestInFlight`（被捕获，不双重开奖）。
-- DrawFailed 重试：回调中 `awardDraw` revert 时 keeper 检测到 `nextDrawStart` 未推进并告警，但仍每轮重试 `requestDraw`（M0 无退避，可能持续消耗 VRF 订阅 ETH），主网上线前评估加退避。
-- 无 gas fee bump：mempool 卡死的交易 120s 超时后释放 in-flight 锁，下一 tick 可能拿到相同 nonce 继续 pending（无 bump）。测试网低拥堵可接受，主网上线前需补（见 [keeper/ARCHITECTURE.md](../../keeper/ARCHITECTURE.md)「落地约束」）。
-- 无单元测试框架：清算链上语义由 `contracts/test/LiquidationPair.t.sol` 覆盖；keeper 侧靠 `tsc` + 运行时冒烟（见上节本地联调）。
+- 单实例 + 串行：单 keeper 进程；draw 与清算同 tick 串行（draw 在前）。多实例重复请求会 revert `RngRelayRequestInFlight`（被捕获，不双重开奖）。
+- ✅ **DrawFailed 退避（已实现，V6 soak 已验证）**：回调中 `awardDraw` revert → `nextDrawStart` 未推进 → 指数退避（默认 60s 起、30min 封顶），冷却期不重发；观察到任何 draw 推进即清零。见 [keeper/ARCHITECTURE.md](../../keeper/ARCHITECTURE.md)「退避与 gas bump」。
+- ✅ **gas bump（已实现，V6 soak 已验证）**：mempool 卡死的交易用同一 nonce 提费重发（默认 1.5×、≥110% 单调、最多 3 次），含 nonce 竞争窗口守卫，不再超时换新 nonce 重发。见 [keeper/src/gas.ts](../../keeper/src/gas.ts)。
+- 无单元测试框架：清算链上语义由 `contracts/test/LiquidationPair.t.sol` 覆盖；keeper 侧靠 `tsc` 类型门 + anvil 运行时冒烟 + testnet soak（见 [keeper-soak-checklist.md](../testing/keeper-soak-checklist.md)）。

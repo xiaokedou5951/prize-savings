@@ -1,6 +1,7 @@
 import { parseEventLogs } from "viem";
 import { rngRelayAbi, prizePoolAbi } from "@prize-savings/contracts";
 import { withRetry } from "./retry.js";
+import { sendContractTxWithBump } from "./gas.js";
 import { log, warn } from "./logger.js";
 import type { KeeperConfig } from "./config.js";
 import type { Clients } from "./clients.js";
@@ -12,7 +13,6 @@ export interface DrawContext {
 
 // VRF 回调超过该时长未清零 pendingRequestId → 告警一次（回调可能失败 / 订阅问题）。
 const PENDING_STUCK_WARN_MS = 5 * 60_000;
-const RECEIPT_TIMEOUT_MS = 120_000;
 
 // 跨 tick 持久的内存态（单进程 keeper）。lastPendingId=0 表示当前无在途请求。
 let lastPendingId = 0n;
@@ -21,6 +21,18 @@ let stuckWarned = false;
 let lastSeenNext: bigint | null = null;
 // 发出请求那一刻的 nextDrawStart，用于回调后判定 draw 是否真正推进（区分成功 / DrawFailed）。
 let nextAtRequest: bigint | null = null;
+
+// DrawFailed 退避状态机（跨 tick 内存态，单进程 keeper）。
+// consecutiveDrawFailures：连续失败次数；drawRetryNotBefore：冷却结束时间戳（0=无冷却）；
+// failedAtNext：失败时的 nextDrawStart，用于检测「draw 已被推进（自己或他人）」→ 清零退避。
+let consecutiveDrawFailures = 0;
+let drawRetryNotBefore = 0;
+let failedAtNext: bigint | null = null;
+function resetDrawBackoff(): void {
+  consecutiveDrawFailures = 0;
+  drawRetryNotBefore = 0;
+  failedAtNext = null;
+}
 
 /**
  * 单次开奖 tick：
@@ -36,7 +48,7 @@ let nextAtRequest: bigint | null = null;
  */
 export async function runDrawTick(ctx: DrawContext): Promise<void> {
   const { clients, config } = ctx;
-  const { publicClient, walletClient, deployment } = clients;
+  const { publicClient, deployment } = clients;
   const rng = deployment.rngRelay;
   const pool = deployment.prizePool;
 
@@ -47,6 +59,11 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
     ]),
   );
   const nextTs = BigInt(next);
+
+  // 若自上次失败后有任何 draw 推进（自己或他人开奖成功），清零退避，恢复正常节奏。
+  if (failedAtNext !== null && nextTs > failedAtNext) {
+    resetDrawBackoff();
+  }
 
   // —— 在途请求：等待 VRF 回调清零 ——
   if (pending !== 0n) {
@@ -72,11 +89,19 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
   // —— pending 由非零归零：判定成功 / 失败 ——
   if (lastPendingId !== 0n) {
     if (nextAtRequest !== null && nextTs > nextAtRequest) {
+      resetDrawBackoff();
       log(`[draw] request ${lastPendingId} fulfilled → pendingRequestId cleared, draw advanced`);
     } else {
+      consecutiveDrawFailures++;
+      const delay = Math.min(
+        config.drawBackoffBaseMs * 2 ** (consecutiveDrawFailures - 1),
+        config.drawBackoffCapMs,
+      );
+      drawRetryNotBefore = Date.now() + delay;
+      failedAtNext = nextTs;
       warn(
-        `[draw] WARNING: pending cleared but nextDrawStart unchanged (${nextTs}) — draw likely failed ` +
-          `(DrawFailed). Check VRF callback gas / awardDraw.`,
+        `[draw] DrawFailed #${consecutiveDrawFailures}: pending cleared but nextDrawStart unchanged (${nextTs}). ` +
+          `Backing off ${Math.round(delay / 1000)}s before retry. Check VRF callback gas / awardDraw.`,
       );
     }
     lastPendingId = 0n;
@@ -106,11 +131,21 @@ export async function runDrawTick(ctx: DrawContext): Promise<void> {
     return;
   }
 
+  // —— DrawFailed 退避冷却：本 tick 不请求 ——
+  if (drawRetryNotBefore !== 0 && Date.now() < drawRetryNotBefore) {
+    log(
+      `[draw] in backoff cooldown until ${new Date(drawRetryNotBefore).toISOString()} ` +
+        `(DrawFailed #${consecutiveDrawFailures}), not requesting this tick`,
+    );
+    return;
+  }
+
   // —— 到期：请求开奖（无许可）——
-  const hash = await withRetry(() =>
-    walletClient.writeContract({ address: rng, abi: rngRelayAbi, functionName: "requestDraw" }),
+  const { hash, receipt } = await sendContractTxWithBump(
+    clients,
+    { address: rng, abi: rngRelayAbi, functionName: "requestDraw" },
+    config,
   );
-  const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: RECEIPT_TIMEOUT_MS });
   const decoded = parseEventLogs({ abi: rngRelayAbi, logs: receipt.logs });
   const req = decoded.find((evt) => evt.eventName === "DrawRequested");
   const requestId = req ? (req.args as { requestId: bigint }).requestId : null;
