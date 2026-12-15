@@ -125,4 +125,4 @@ EVM 无法在一次交易内对全体用户做无放回抽样，`getClaimableAmo
 | TwabController `vault` | mint/burn/transfer 份额 | `setVault` 交接后旧 vault 永久失权，无回退路径 |
 | 任意地址 | `claimPrize(winner, …)` 代领 | 奖金只 `safeTransfer` 给 `winner` 本人 |
 
-> 已知简化（M0）：随机数来源信任 `drawManager`，其作恶只能影响谁中奖、不能增发或挪用奖金；上线前需按 [ADR-0003](../decisions/ADR-0003-keeper-injected-rng-over-pfda.md) 接入可验证随机源。
+> 随机数现由 Chainlink VRF v2.5 经 `RngRelay`（[RngRelay.sol](../../contracts/src/RngRelay/RngRelay.sol)）提供：`RngRelay` 是唯一 `drawManager`，`awardDraw` 的随机数只能来自 VRF 回调，owner/drawManager 不能自选随机数。原 M0「白名单 keeper 注入」方案见已废弃的 [ADR-0003](../decisions/ADR-0003-keeper-injected-rng-over-pfda.md)。owner 权力边界与残余的公平性中心化风险见 [audit/attack-surface.md](../audit/attack-surface.md)。

@@ -13,6 +13,7 @@
 | 本地链部署、地址与环境变量 | [architecture/deployment.md](./architecture/deployment.md) |
 | 本地端到端手工联调怎么做（存/取/清算/开奖/领奖） | [testing/manual-e2e.md](./testing/manual-e2e.md) |
 | 项目当前进度、硬证据、缺口与下一步规划（时间点快照） | [project-status.md](./project-status.md) |
+| M1 审计准备包（范围 / 不变量 / 攻击面 / 已知风险 / 测试覆盖） | [audit/README.md](./audit/README.md) |
 | 不可逆决策的来龙去脉 | [decisions/](./decisions/) |
 
 ## 模块级文档（就近存放）

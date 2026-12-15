@@ -9,7 +9,8 @@ import { ITwabController } from "../interfaces/ITwabController.sol";
 import { IPrizePool } from "../interfaces/IPrizePool.sol";
 
 /// @notice 奖池：按 TWAB 加权抽签分配每日奖金，支持 3 档分级与主动 claim。
-/// @dev 随机数由白名单 keeper 通过 awardDraw 注入（M0 不做链上 VRF）。
+/// @dev 随机数由 drawManager（RngRelay）在 Chainlink VRF 回调中经 awardDraw 注入；
+///      owner 不能自选随机数。详见 contracts/src/RngRelay/RngRelay.sol。
 contract PrizePool is IPrizePool, Ownable {
     using SafeERC20 for IERC20;
 

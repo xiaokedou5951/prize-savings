@@ -22,7 +22,7 @@
 | `contracts` | ✅ 闭环完成 | ~90% | 核心合约 + RngRelay(VRF) + 三档收益源 + 测试全绿 |
 | `packages/contracts` | ✅ 可用 | ~90% | ABI 常量 + 部署地址 SSOT，前端源码直编消费 |
 | `frontend` | ✅ MVP 可构建 | ~85% | 5 路由，存/取/领奖/奖池展示，历史数据查 subgraph，生产构建通过 |
-| 文档体系 | ✅ 已对齐 | ~85% | PRD/ADR/architecture/E2E 完整；P0-2 已修正 overview 的 VRF/收益源漂移（G6 关闭） |
+| 文档体系 | ✅ 已对齐 | ~90% | PRD/ADR/architecture/E2E 完整；P0-2 已修正 overview 的 VRF/收益源漂移（G6 关闭）；P3-1 审计准备包已就绪（`docs/audit/`：scope / invariants / attack-surface / known-risks / test-coverage） |
 | `keeper` | ✅ 清算 + 开奖已实现 | ~90% | P2-1 清算循环 + P2-2 到期开奖循环均落地：轮询 `nextDrawStart` → `requestDraw` → 监控 `pendingRequestId` 生命周期（`nextDrawStart` 推进区分成功/DrawFailed）；anvil 端到端实跑通过；无单测框架（tsc + 运行时冒烟验证） |
 | `subgraph` | ✅ 已落地 | 100% | schema 9 实体 + 4 dataSource 映射（PrizePool/RngRelay/LiquidationPair/PrizeVault）；`subgraph:codegen && build` 全绿；84532 Studio 实例已部署并验证（draws 1–9 落库），端点见 P2-3；G4 关闭 |
 | CI | ✅ 已建立 | ~100% | [.github/workflows/ci.yml](../.github/workflows/ci.yml)：contracts（fmt+build+test+ABI 生成物 diff，覆盖 `packages/contracts` 与 `subgraph/abis`）/ frontend:build / keeper:build / subgraph（render+codegen+build+渲染产物同步校验）四 job 并行；PR 全绿（分支保护需在仓库后台开启） |
@@ -203,7 +203,7 @@ Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3
 
 ### P3 · M1 审计与上线（按需，依赖 P0–P2 完成）
 
-- P3-1 审计准备包（不变量文档、攻击面分析、已知风险）
+- ✅ **P3-1 审计准备包（不变量文档、攻击面分析、已知风险）** —— 已完成（基于 commit `1f4025e`）：新增 [docs/audit/](./audit/README.md) 五篇（[scope](./audit/scope.md) / [invariants](./audit/invariants.md) / [attack-surface](./audit/attack-surface.md) / [known-risks](./audit/known-risks.md) / [test-coverage](./audit/test-coverage.md)）+ 入口 README；修正 `PrizePool.sol` NatSpec 与 `docs/architecture/contracts.md` 的 VRF 文档漂移；明确标出 owner 公平性中心化残余风险（M1 评估 timelock/多签）
 - P3-2 主网 fork 全链路 dry-run（✅ 2026-11-30 已完成零资金 dry-run：配置自洽、取整 bug 主网复现 + buffer 修复、开奖机制事件验证；详见 `docs/testing/manual-e2e-v2.1.md` §7.1。真实主网广播仍待 M1）
 - P3-3 主网部署 + bug bounty
 
