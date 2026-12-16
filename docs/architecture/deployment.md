@@ -1,6 +1,6 @@
 # 部署拓扑
 
-> M0 两个目标环境：**本地 anvil**（默认）与 **Base Sepolia 测试网**（84532）。Base 主网仅用于 fork 测试，尚无主网部署规划（见 PRD 第 11 节 M0 集成之后）。
+> 三个目标环境：**本地 anvil**（默认）、**Base Sepolia 测试网**（84532）与 **Base 主网**（8453，M1 上线，见下文 [Base 主网部署步骤](#base-主网部署步骤runbook)）。
 
 ## 链配置
 
@@ -8,9 +8,9 @@
 |------|---------|----------|------|
 | anvil（foundry 本地链） | 31337 | `http://127.0.0.1:8545` | 合约开发、前端联调（默认） |
 | Base Sepolia | 84532 | `BASE_SEPOLIA_RPC_URL`（环境变量，不入库） | 测试网部署验证 |
-| Base 主网 | 8453 | `BASE_RPC_URL`（环境变量，不入库） | 仅 fork 测试（[ForkStataYield.t.sol](../../contracts/test/ForkStataYield.t.sol)） |
+| Base 主网 | 8453 | `BASE_RPC_URL`（环境变量，不入库） | 主网部署（`pnpm deploy:mainnet`）；亦用于 fork 测试（[ForkStataYield.t.sol](../../contracts/test/ForkStataYield.t.sol)） |
 
-- 前端链配置：wagmi `foundry` + `baseSepolia` 双链，`NEXT_PUBLIC_CHAIN_ID` 选择默认链（31337 / 84532，见 [chains.ts](../../frontend/src/lib/config/chains.ts)）。
+- 前端链配置：wagmi `foundry` / `baseSepolia` / `base` 三链，`NEXT_PUBLIC_CHAIN_ID` 选择默认链（31337 / 84532 / 8453，见 [chains.ts](../../frontend/src/lib/config/chains.ts)）。
 - forge 端点：[foundry.toml](../../contracts/foundry.toml) 的 `[rpc_endpoints]`（`local` / `base` / `base_sepolia`，后两者从环境变量读取）。
 
 ## Deploy.s.sol 配置矩阵
@@ -59,6 +59,25 @@ Base Sepolia（测试网部署用）：
 > ⚠️ 旧 Coordinator 地址 `0x5D292299385dDa5728b528490209481c887F517d` **已在链上失效**（2026-11 复核 `cast code` 返回空、无代码），切勿使用。当前有效地址来自 Chainlink 官方文档 [vrf/v2-5/supported-networks](https://docs.chain.link/vrf/v2-5/supported-networks) 的 Base Sepolia 行，并已链上核验（有代码、有余额）。`deploy-testnet.sh` 已内置该默认值；地址仍属外部协议、不属本仓库 SSOT，使用前建议与官方文档再核对。
 >
 > VRF 订阅需在 [Chainlink Subscription Manager](https://vrf.chain.link) 创建（选 **v2.5**）并注资（Base Sepolia 用**测试 ETH**，native payment），记下 `subId`；部署后需将 RngRelay 地址添加为 consumer。背景：Chainlink VRF v2（非 2.5）将于 2026-11-30 关停，本项目用 v2.5 不受影响。
+
+Base 主网（M1 上线用，2026-12-16 链上核验）：
+
+| 角色 | 地址 / 值 |
+|------|-----------|
+| 原生 USDC | `0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913` |
+| USDC StataToken（Static Aave Base USDC，主路径，✅ 主网 fork 预演验证） | `0x4EA71A20e655794051D1eE8b6e4A3269B13ccaCc` |
+| Chainlink VRF Coordinator v2.5 | `0xd5D517aBE5cF79B7e95eC98dB0f0277788aFF634`（`cast code` 有代码） |
+| VRF 2 gwei Key Hash | `0x00b81b5a830cb0a4009fbd8904de511e28631e62ce5ad231373d3cdad373ccab`（`s_provingKeys` 注册，lane maxGasPrice=2 gwei） |
+| VRF 30 gwei Key Hash | `0xdc2f87677b01473c763cb0aee938ed3341512f6057324a584e5944e786144d70`（`s_provingKeys` 注册，lane maxGasPrice=30 gwei） |
+| LINK（ERC-677，仅 LINK 付费参考；本项目用 ETH native payment） | `0x88Fb150BDc53A65fe94Dea0c9BA0a6dAf8C6e196` |
+
+> ⚠️ **key hash 必须用链上活跃 lane（H1）**：Coordinator 的 `s_provingKeyHashes(uint256)` 当前仅注册上述 2 gwei / 30 gwei 两个 lane（无 150 gwei）。无效或已下线的 key hash 不会在 `requestDraw` 时被链上拒绝，但 oracle 永不 fulfill，表现为 `pendingRequestId` 长期非零、开奖停摆（R3）。`deploy-mainnet.sh` 已内置 `s_provingKeys(bytes32)` 注册校验门禁；手工核验：
+> ```bash
+> cast call 0xd5D517aBE5cF79B7e95eC98dB0f0277788aFF634 \
+>   "s_provingKeys(bytes32)(bool,uint64)" $VRF_KEY_HASH --rpc-url $BASE_RPC_URL
+> # 第一行须为 true；并与官方文档 https://docs.chain.link/vrf/v2-5/supported-networks 的 Base Mainnet 段再核对。
+> ```
+> 外部协议地址不属本仓库 SSOT，广播前须按上式重新核验。
 
 ## 本地部署步骤
 
@@ -158,12 +177,86 @@ VRF_SUB_ID=<VRF subscription id> \
    - 注意：设了 offset 时首笔 draw 的 TWAB 窗口在过去，若无部署前存款则 `totalTwab` 为 0、无中奖者——此步只验证**开奖机制**，中奖/领奖留待下一自然 draw。
    - **回调失败回退**：若 `pendingRequestId` 长时间不归零（回调丢失或 Out of Gas），owner 可调 `setCallbackGasLimit(uint32)` 提高 gas（如 1_000_000）→ `resetPendingRequest()` 清零在途 → 重新 `requestDraw()`。
 
+## Base 主网部署步骤（runbook）
+
+> 主网广播**不可逆且涉及真实用户资金**。本节是给运营者的人工执行手册；仓库脚本只做前置门禁与地址回填，**不会替代人工确认**。对应规划见 `.trae/documents/P3-3-mainnet-launch_plan.md`。
+
+### 0. 硬前置（广播前逐项确认）
+
+1. **审计（D1）**：第三方审计已完成且高危问题已闭环；确认审计范围覆盖当前 `contracts/script/Deploy.s.sol`（部署脚本）。未通过则只做仓库准备，不广播。
+2. **奖币决策（D2，一经部署不可更改）**：`PrizePool.prizeToken` 为 `immutable`（[PrizePool.sol](../../contracts/src/PrizePool/PrizePool.sol) 构造器写入，无 setter），选错只能重新部署全套合约。M1 推荐**原生 USDC** `0x8335…`：清算 tokenIn/tokenOut 同币，与「固定 1:1 起拍 + 24h 线性降价、无预言机」的荷兰拍自洽；keeper 付出 USDC、收回 USDC，本金可循环。其他美元稳定币（DAI 等）需先验证 `approve` 兼容性（USDT 式「非零授权必须先归零」会让现有 keeper 直接覆盖式 approve revert，需改 keeper）；WETH 等波动币因名义 1:1 起拍价会使清算挤在每期末尾、可能无法成交，M1 不适用。
+3. **VRF key hash 活跃档位（H1）**：用上文 `s_provingKeys` 调用确认所选 hash 第一行返回 `true`（当前可选 2 gwei / 30 gwei）。
+4. **收益预期（H2）**：查 StataToken 当前 APY（`0x4EA7…`），确认主网「有奖可抽」；收益近零时评估备用收益源或延迟上线。
+5. **清算本金（H3）**：主网 keeper 清算用的是**真实 USDC**（非测试网可 mint 的 MockERC20），需向 keeper 地址预充并持续补足 USDC，否则清算空转、收益滞留无法注入奖池。
+6. **subgraph 成本（H4）**：Base 主网 subgraph 需部署到 The Graph 去中心化网络（通常需质押 GRT），提前确认成本与 curator。
+7. **部署账户资金**：Base ETH（gas）+ 原生 USDC ≥ `PRIZE_VAULT_BUFFER`（默认 5 USDC，播种 rounding buffer）；若走 Aave 适配器回退路径另需 `AAVE_ADAPTER_SEED`（默认 1000 USDC）。
+8. **VRF 订阅**：[vrf.chain.link](https://vrf.chain.link) 创建 **v2.5** 订阅 → 选 Base 主网 → 以 ETH 注资（native payment，建议 ≥0.1 ETH）→ 记录 `subId`。
+9. **StataToken 份额**：`cast call 0x4EA7… "totalSupply()(uint256)" --rpc-url $BASE_RPC_URL` 应 > 0（主网 fork 已验证；为 0 时存在首充通胀窗口，须先 seed）。
+
+### 1. dry-run（零成本模拟，必做）
+
+`scripts/deploy-mainnet.sh` 会强制校验：RPC chainId==8453、必填 env、`VRF_COORDINATOR`/奖币/USDC/收益源 `cast code` 非空、`VRF_KEY_HASH` 已在 Coordinator 注册、禁止 `DRAW_PERIOD_OFFSET`。`DRY_RUN=1` 时 forge 不带 `--broadcast`，不写 `.env.local`：
+
+```bash
+BASE_RPC_URL=https://mainnet.base.org \
+DEPLOYER_PRIVATE_KEY=0x<部署账户私钥> \
+VRF_SUB_ID=<主网订阅 id> \
+VRF_COORDINATOR=0xd5D517aBE5cF79B7e95eC98dB0f0277788aFF634 \
+VRF_KEY_HASH=0x00b81b5a830cb0a4009fbd8904de511e28631e62ce5ad231373d3cdad373ccab \
+PRIZE_TOKEN_ADDRESS=0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913 \
+DRY_RUN=1 pnpm deploy:mainnet
+```
+
+`USDC_ADDRESS`（`0x8335…`）与 `YIELD_VAULT_ADDRESS`（`0x4EA7…`）脚本已内置主网默认值，可省略；显式写出仅为自文档化。模拟须无 revert，失败先修正配置，不进入广播。
+
+### 2. 真实广播（人工执行）
+
+去掉 `DRY_RUN=1` 执行同一命令。脚本广播后从输出提取 9 个地址并回填 `frontend/.env.local`（`NEXT_PUBLIC_CHAIN_ID=8453`，保留已有 WalletConnect projectId）。**记录部署区块号**（subgraph startBlock 用，取部署区块或前推少量）。
+
+### 3. 部署后必做（顺序敏感）
+
+1. **VRF consumer 注册**：在 vrf.chain.link 把 RngRelay 加为订阅 consumer，否则 `requestDraw` revert `InvalidConsumer`。
+2. **接线校验**：
+   ```bash
+   cast call $PRIZE_POOL "drawManager()(address)" --rpc-url $BASE_RPC_URL        # == RNG_RELAY
+   cast call $RNG_RELAY "subId()(uint256)" --rpc-url $BASE_RPC_URL               # == VRF_SUB_ID
+   cast call $RNG_RELAY "pendingRequestId()(uint256)" --rpc-url $BASE_RPC_URL     # == 0
+   cast call $PRIZE_VAULT "totalAssets()(uint256)" --rpc-url $BASE_RPC_URL       # >= totalSupply
+   ```
+3. **不变量冒烟（小额真实资金）**：PrizeVault 小额 `deposit` → `redeem` roundtrip；验证 `totalAssets() >= totalSupply()`（零损失，buffer 已自动播种 5 USDC）与 `TwabController.totalSupply() == PrizeVault.totalSupply()`（份额守恒）。
+4. **首笔自然开奖**：主网不可 warp，首笔 draw 在部署后约 24h（`nextDrawStart()`）。keeper 自动 `requestDraw` → VRF 回调；用 `cast tx <回调 hash>` 验证 receipt 含 `DrawFulfilled` 与 `DrawAwarded`，`drawId` 0→1。首笔若窗口在存款前则 `drawAmount=0` 属预期，机制验证即可。
+5. **owner 交接（D3，可选，建议上线稳定后再做）**：PrizePool/PrizeVault 用 OZ 一步交接：
+   ```bash
+   cast send --rpc-url $BASE_RPC_URL --private-key $DEPLOYER_PK $PRIZE_POOL  "transferOwnership(address)" $MULTISIG
+   cast send --rpc-url $BASE_RPC_URL --private-key $DEPLOYER_PK $PRIZE_VAULT "transferOwnership(address)" $MULTISIG
+   ```
+   RngRelay 是 Chainlink `ConfirmedOwner` **两步交接**（仅 propose，新 owner 必须 accept）：
+   ```bash
+   cast send --rpc-url $BASE_RPC_URL --private-key $DEPLOYER_PK $RNG_RELAY "transferOwnership(address)" $MULTISIG
+   cast send --rpc-url $BASE_RPC_URL --private-key $MULTISIG_PK $RNG_RELAY "acceptOwnership()"
+   ```
+   注意 `transferOwnership` 不可转给当前 owner 自身（会 revert）；RngRelay 交接后 `setKeyHash`/`setCallbackGasLimit`/`resetPendingRequest` 均需多签发起。
+
+### 4. SSOT / subgraph / 前端 / keeper 收口
+
+1. **回填 SSOT**：把 9 个真实地址写入 [deployments.ts](../../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[8453]`（subgraphUrl 可稍后补）；把 4 个 dataSource 地址 + `startBlock` 写入 [subgraph/networks.json](../../subgraph/networks.json) 的 `8453`（network=`base`）。**禁止预填占位假地址**。
+2. **主网 subgraph**：`SUBGRAPH_NETWORK=8453 pnpm subgraph:build` 重渲染 `subgraph.yaml`（CI 校验渲染产物与模板同步）→ 按 [subgraph/ARCHITECTURE.md](../../subgraph/ARCHITECTURE.md) 部署到 The Graph 去中心化网络（H4）；从 startBlock 回扫验证 `draws`/`drawRequests`/`deposits` 落库无 mapping 错误；端点回填 `DEPLOYMENTS[8453].subgraphUrl`。
+3. **前端主网构建**：`NEXT_PUBLIC_CHAIN_ID=8453 pnpm frontend:build` 须通过（wagmi `base` 链已支持；`DEPLOYMENTS[8453]` 回填后 SSR 解析到真实地址），再部署托管。
+4. **keeper 主网**：`keeper/.env` 配主网 `RPC_URL` 与清算钱包私钥（备 ETH + USDC，H3）→ 先 `LIQUIDATION_DRY_RUN=true pnpm keeper:start` 验证 `getDeployment(8453)` 地址解析与只读日志 → 再生产常驻（systemd/pm2）→ 观察至少一个完整开奖周期。
+5. **文档收口**：更新 [project-status.md](../project-status.md)（版本/commit/P3-3/硬证据/G7）、[known-risks.md](../audit/known-risks.md)（R11 奖币把关、R6 交接状态）、[manual-e2e-v2.1.md](../testing/manual-e2e-v2.1.md) 主网执行记录。
+
+### 5. 安全披露与 Bug Bounty
+
+- 主网上线同步开放安全披露渠道：在仓库安全策略（GitHub Security Advisories）与本处公布披露邮箱；赏金平台（Immunefi 等）、严重等级与赏金范围由运营方确定后回填本节（D4）。
+- 披露原则：负责任披露，细节在补丁与公告发布前不公开；与 [docs/audit/](../audit/README.md) 的 invariants / known-risks 保持一致的严重度口径。
+- 上线初期建议保持「有限 TVL + owner 应急响应窗口」，确认至少一个完整开奖与清算周期无异常后再开放推广。
+
 ## 已部署地址（SSOT）
 
-权威地址表在代码中：[packages/contracts/src/deployments.ts](../../packages/contracts/src/deployments.ts)。`DEPLOYMENTS[31337]` 已回填（anvil 零配置部署的确定性地址）；`DEPLOYMENTS[84532]` 可选——真实部署后可提交为生产 SSOT，未提交时前端从 `NEXT_PUBLIC_*` env 读取地址。`pnpm deploy:local` / `pnpm deploy:testnet` 均自动写入 `frontend/.env.local`（默认路径，不入库）。需要共享给团队或换种方式时也可以：
+权威地址表在代码中：[packages/contracts/src/deployments.ts](../../packages/contracts/src/deployments.ts)。`DEPLOYMENTS[31337]` 已回填（anvil 零配置部署的确定性地址）；`DEPLOYMENTS[84532]` 已回填测试网真实部署；`DEPLOYMENTS[8453]` 待主网广播验证后按上文 runbook 回填（**禁止预填占位假地址**），未回填时前端可从 `NEXT_PUBLIC_*` env 读取地址。`pnpm deploy:local` / `pnpm deploy:testnet` / `pnpm deploy:mainnet` 均自动写入 `frontend/.env.local`（默认路径，不入库）。需要共享给团队或换种方式时也可以：
 
-1. 把 stdout 地址写入 `DEPLOYMENTS[84532]`（随仓库共享，作为生产 SSOT）；或
-2. 依赖 `deploy-testnet.sh` 自动写入的 `frontend/.env.local`（个人本地、不入库，适合本地 fork 联调）。
+1. 把 stdout 地址写入 `DEPLOYMENTS[84532]` / `DEPLOYMENTS[8453]`（随仓库共享，作为生产 SSOT）；或
+2. 依赖部署脚本自动写入的 `frontend/.env.local`（个人本地、不入库，适合本地 fork 联调）。
 
 > 安全约束：`.env*` 不入库；`PRIVATE_KEY` 只允许存在于本地环境。
 
@@ -174,7 +267,7 @@ VRF_SUB_ID=<VRF subscription id> \
 | 变量 | 必填 | 说明 |
 |------|------|------|
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | 连钱包时必填 | WalletConnect Cloud projectId；占位值仅能通过构建 |
-| `NEXT_PUBLIC_CHAIN_ID` | 否 | 默认 `31337`；`84532` 时默认链切到 Base Sepolia |
+| `NEXT_PUBLIC_CHAIN_ID` | 否 | 默认 `31337`；`84532` 切到 Base Sepolia，`8453` 切到 Base 主网（wagmi `base`） |
 | `NEXT_PUBLIC_RPC_URL` | 否 | 默认 `http://127.0.0.1:8545` |
 | `NEXT_PUBLIC_USDC` / `NEXT_PUBLIC_PRIZE_TOKEN` / `NEXT_PUBLIC_YIELD_VAULT` / `NEXT_PUBLIC_TWAB_CONTROLLER` / `NEXT_PUBLIC_PRIZE_POOL` / `NEXT_PUBLIC_RNG_RELAY` / `NEXT_PUBLIC_VRF_COORDINATOR` / `NEXT_PUBLIC_PRIZE_VAULT` / `NEXT_PUBLIC_LIQUIDATION_PAIR` | 否 | 逐项覆盖 SSOT 地址 |
 
@@ -203,7 +296,7 @@ VRF_SUB_ID=<VRF subscription id> \
 | `YIELD_VAULT_ADDRESS` | 收益源主路径（现成 ERC-4626，如 Aave StataToken） |
 | `AAVE_POOL` / `AAVE_ATOKEN` / `AAVE_ADAPTER_SEED` | 适配器回退路径（与 `YIELD_VAULT_ADDRESS` 互斥，配一半 revert；seed 默认 1_000 USDC） |
 | `PRIZE_VAULT_BUFFER` | PrizeVault rounding buffer（默认 5 USDC）；非 mock 收益源部署时由部署者直接转入 PrizeVault（不 mint 份额）；设 0 跳过需手动补 |
-| `BASE_RPC_URL` | Base 主网 RPC，仅 fork 测试用；未设时 `ForkStataYield.t.sol` 自动 skip |
+| `BASE_RPC_URL` | Base 主网 RPC：`pnpm deploy:mainnet` 必填（脚本校验 chainId=8453）；亦用于 fork 测试，未设时 `ForkStataYield.t.sol` 自动 skip |
 | `BASE_SEPOLIA_RPC_URL` | Base Sepolia RPC，`pnpm deploy:testnet` 必填 |
 | `VRF_COORDINATOR` | Chainlink VRF Coordinator v2.5 地址（非本地必填；本地用内置 mock） |
 | `VRF_KEY_HASH` | VRF key hash（非本地必填；本地用固定值） |
@@ -228,14 +321,14 @@ keeper 是常驻 Node 进程，运行时走 [tsx](https://github.com/privatenumb
 
 ### 前置条件
 
-1. 已按上节完成目标链部署（本地 `pnpm deploy:local` 或测试网 `pnpm deploy:testnet`），地址已在 SSOT 可解析——keeper 用 `getDeployment(chainId)`（**不读** `NEXT_PUBLIC_*`），依赖 `DEPLOYMENTS` 已登记的链：31337 / 84532。
+1. 已按上节完成目标链部署（本地 `pnpm deploy:local`、测试网 `pnpm deploy:testnet` 或主网 `pnpm deploy:mainnet`），地址已在 SSOT 可解析——keeper 用 `getDeployment(chainId)`（**不读** `NEXT_PUBLIC_*`），依赖 `DEPLOYMENTS` 已登记的链：31337 / 84532 / 8453（主网地址在广播并回填 `DEPLOYMENTS[8453]` 后才可被 keeper 解析）。
 2. keeper 钱包（`PRIVATE_KEY` 对应地址）持有：
-   - **gas**：目标链原生代币（本地 anvil 账户 #0 自带 10000 ETH；测试网需 Base Sepolia 测试 ETH）。
-   - **奖币**：清算需用奖币出价。本地与测试网奖币均为无权限 `MockERC20`，任意地址可 mint：
+   - **gas**：目标链原生代币（本地 anvil 账户 #0 自带 10000 ETH；测试网需 Base Sepolia 测试 ETH；主网需真实 ETH）。
+   - **奖币（清算本金）**：清算需用奖币出价。本地与测试网奖币均为无权限 `MockERC20`，任意地址可 mint：
      ```bash
      cast send $PRIZE_TOKEN "mint(address,uint256)" $KEEPER_ADDRESS <amount> --rpc-url $RPC
      ```
-     主网若改用受控供应的真实奖币，由运营方按其 mint 规则充值。
+     主网奖币为真实资产（M1 推荐原生 USDC），**无法 mint**：运营方需向 keeper 地址预充并持续补足 USDC 清算本金（见主网 runbook H3），否则日志每 tick 提示奖币余额不足并跳过清算。
 
 ### 启动
 
