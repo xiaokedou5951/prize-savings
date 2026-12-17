@@ -136,48 +136,17 @@ if [ "$DRY_RUN" = "1" ]; then
   exit 0
 fi
 
-# 从 Deploy.s.sol 的 console.log 输出中按标签提取地址（与 deploy-testnet.sh 同约定）
-extract_address() {
-  local label=$1
-  grep "^[[:space:]]*${label}" "$OUT_FILE" | grep -Eo '0x[0-9a-fA-F]{40}' | head -n 1 || true
+# 从 Foundry broadcast 结构化产物解析 9 个地址，写入正式 8453.json 并触发 generate。
+DEPLOY_VARS=$(node "$ROOT_DIR/scripts/sync-deployments.mjs" ingest 8453 --shell) || {
+  echo "错误：解析部署产物（broadcast/run-latest.json）失败" >&2
+  exit 1
 }
+eval "$DEPLOY_VARS"
 
-USDC=$(extract_address "USDC")
-PRIZE_TOKEN=$(extract_address "PrizeToken")
-YIELD_VAULT=$(extract_address "YieldVault")
-TWAB_CONTROLLER=$(extract_address "Twab")
-PRIZE_POOL=$(extract_address "PrizePool")
-RNG_RELAY=$(extract_address "RngRelay")
-PRIZE_VAULT=$(extract_address "PrizeVault")
-LIQUIDATION_PAIR=$(extract_address "LiqPair")
+# YvType 仅用于日志展示，仍从部署 stdout 提取（非地址）。
 YV_TYPE=$(sed -n 's/^[[:space:]]*YvType[[:space:]]*: *//p' "$OUT_FILE" | tail -n 1 || true)
 
-# VRF Coordinator：取部署输出里实际使用的地址，缺省回落已校验的显式值。
-VRF_COORDINATOR_DEPLOYED=$(extract_address "VrfCoord")
-VRF_COORDINATOR="${VRF_COORDINATOR_DEPLOYED:-$VRF_COORDINATOR}"
-
-MISSING=()
-for pair in \
-  "NEXT_PUBLIC_USDC=$USDC" \
-  "NEXT_PUBLIC_PRIZE_TOKEN=$PRIZE_TOKEN" \
-  "NEXT_PUBLIC_YIELD_VAULT=$YIELD_VAULT" \
-  "NEXT_PUBLIC_TWAB_CONTROLLER=$TWAB_CONTROLLER" \
-  "NEXT_PUBLIC_PRIZE_POOL=$PRIZE_POOL" \
-  "NEXT_PUBLIC_RNG_RELAY=$RNG_RELAY" \
-  "NEXT_PUBLIC_VRF_COORDINATOR=$VRF_COORDINATOR" \
-  "NEXT_PUBLIC_PRIZE_VAULT=$PRIZE_VAULT" \
-  "NEXT_PUBLIC_LIQUIDATION_PAIR=$LIQUIDATION_PAIR"; do
-  val=${pair#*=}
-  if [ -z "$val" ]; then
-    MISSING+=("${pair%%=*}")
-  fi
-done
-if [ ${#MISSING[@]} -ne 0 ]; then
-  echo "错误：部署输出缺少地址：${MISSING[*]}" >&2
-  exit 1
-fi
-
-# 自动回填 frontend/.env.local（与 deploy-testnet.sh 同逻辑），chainId 固定 8453。
+# 只回填 chainId / RPC，保留旧 WalletConnect projectId；合约地址已写入 8453.json，不再写 env。
 ENV_TEMPLATE="$ROOT_DIR/frontend/.env.example"
 ENV_LOCAL="$ROOT_DIR/frontend/.env.local"
 if [ ! -f "$ENV_TEMPLATE" ]; then
@@ -194,23 +163,14 @@ else
   }
   set_var NEXT_PUBLIC_CHAIN_ID 8453
   set_var NEXT_PUBLIC_RPC_URL "$BASE_RPC_URL"
-  set_var NEXT_PUBLIC_USDC "$USDC"
-  set_var NEXT_PUBLIC_PRIZE_TOKEN "$PRIZE_TOKEN"
-  set_var NEXT_PUBLIC_YIELD_VAULT "$YIELD_VAULT"
-  set_var NEXT_PUBLIC_TWAB_CONTROLLER "$TWAB_CONTROLLER"
-  set_var NEXT_PUBLIC_PRIZE_POOL "$PRIZE_POOL"
-  set_var NEXT_PUBLIC_RNG_RELAY "$RNG_RELAY"
-  set_var NEXT_PUBLIC_VRF_COORDINATOR "$VRF_COORDINATOR"
-  set_var NEXT_PUBLIC_PRIZE_VAULT "$PRIZE_VAULT"
-  set_var NEXT_PUBLIC_LIQUIDATION_PAIR "$LIQUIDATION_PAIR"
   if [ -n "$EXISTING_PROJECT_ID" ]; then
     set_var NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID "$EXISTING_PROJECT_ID"
   fi
-  ENV_FILLED="（已自动回填 ${ENV_LOCAL}）"
+  ENV_FILLED="（已回填 ${ENV_LOCAL} 的 chainId/RPC）"
 fi
 
 echo ""
-echo "✓ 主网部署完成（YvType=${YV_TYPE:-unknown}）。地址："
+echo "✓ 主网部署完成（YvType=${YV_TYPE:-unknown}），地址已写入 packages/contracts/deployments/8453.json"
 echo "  USDC              $USDC"
 echo "  PrizeToken        $PRIZE_TOKEN"
 echo "  YieldVault        $YIELD_VAULT"
@@ -222,10 +182,10 @@ echo "  PrizeVault        $PRIZE_VAULT"
 echo "  LiquidationPair   $LIQUIDATION_PAIR"
 echo ""
 echo "主网上线剩余步骤（顺序敏感，详见 docs/architecture/deployment.md runbook）："
-echo "  1) ${ENV_FILLED:-手动把地址填入 frontend/.env.local 并设 NEXT_PUBLIC_CHAIN_ID=8453}"
+echo "  1) ${ENV_FILLED:-手动把 frontend/.env.local 设 NEXT_PUBLIC_CHAIN_ID=8453}"
 echo "  2) 【必做】在 vrf.chain.link 把 RngRelay 加为主网订阅 consumer，否则 requestDraw revert InvalidConsumer"
 echo "  3) 接线校验：cast call \$POOL drawManager()==RngRelay、cast call \$RNG_RELAY subId()==$VRF_SUB_ID、pendingRequestId()==0"
 echo "  4) 小额冒烟：deposit -> redeem roundtrip，校验 totalAssets>=totalSupply 与份额守恒"
-echo "  5) 回填 DEPLOYMENTS[8453]（packages/contracts/src/deployments.ts）与 subgraph/networks.json，部署主网 subgraph"
+echo "  5) Graph 端点确定后补 packages/contracts/deployments/8453.json 的 subgraphUrl 并重跑 generate，部署主网 subgraph"
 echo "  6) keeper 先 LIQUIDATION_DRY_RUN=true 验证，再上生产；主网清算钱包需自备 USDC 清算本金"
 echo "  7) 首笔自然开奖在部署后约 24h（不可 warp）；用 cast tx <回调 hash> 验证 DrawFulfilled/DrawAwarded"

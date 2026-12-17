@@ -84,7 +84,7 @@ Foundry 工程（Solidity 0.8.24，不在 pnpm workspace 内），M0 完整闭�
 
 Next.js 16（App Router, Turbopack）+ React 19 + TS strict + Tailwind v4，Web3 栈 wagmi v2 / viem v2 / RainbowKit v2 / React Query v5。5 个路由页面：Landing、Vault（存/赎）、Prizes（奖池分级 + 开奖历史）、Account（摘要 + 可领奖）、Draw（单期详情）。详见 [frontend/ARCHITECTURE.md](../frontend/ARCHITECTURE.md)。
 
-历史开奖/领取数据已切换为查 subgraph（P2-4），端点取自 `DEPLOYMENTS.subgraphUrl`（`NEXT_PUBLIC_SUBGRAPH_URL` 可覆盖），不再直读链上事件。
+历史开奖/领取数据已切换为查 subgraph（P2-4），端点取自 `Deployment.subgraphUrl`（来自部署清单），不再直读链上事件。
 
 ### 3.3 packages/contracts
 

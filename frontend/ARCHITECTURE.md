@@ -41,12 +41,12 @@ Provider 装配在 [providers.tsx](src/app/providers.tsx)：`WagmiProvider → Q
 - **Next.js 16 有破坏性变更**：写代码前先翻 `node_modules/next/dist/docs/`，并遵循 [AGENTS.md](AGENTS.md) 的弃用提示；`params`/`searchParams` 是 Promise。
 - **BigInt**：Next 的类型检查目标低于 ES2020，代码内一律用 `BigInt(0)` 而非 `0n` 字面量。
 - **ABI 不准手写**：只能从 `@prize-savings/contracts` 导入；workspace 包以 TS 源码直编（`main/types → src/index.ts`），靠 `next.config.ts` 的 `transpilePackages` 转译。
-- **历史数据查 subgraph**：`useDraws` 走 subgraph GraphQL（端点取自 `Deployment.subgraphUrl`，可用 `NEXT_PUBLIC_SUBGRAPH_URL` 覆盖），不再用 `getContractEvents` 直读链上事件。本地 anvil 想看开奖历史需起 graph-node 栈或设 `NEXT_PUBLIC_CHAIN_ID=84532` 连 Studio。
+- **历史数据查 subgraph**：`useDraws` 走 subgraph GraphQL（端点取自 `Deployment.subgraphUrl`，来自部署清单），不再用 `getContractEvents` 直读链上事件。本地 anvil 想看开奖历史需起 graph-node 栈或设 `NEXT_PUBLIC_CHAIN_ID=84532` 连 Studio。
 - 所有地址占位为零地址时查询 hook 必须 `enabled: false`，避免对零合约发请求。
 
 ## 环境变量与命令
 
-见 [.env.example](.env.example)（`NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`、链配置、7 个地址覆盖、subgraph 端点覆盖）。
+见 [.env.example](.env.example)（`NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID`、链配置；合约地址来自部署清单，无需 env 覆盖）。
 
 ```bash
 pnpm frontend:dev       # 开发

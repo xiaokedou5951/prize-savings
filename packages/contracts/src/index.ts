@@ -6,4 +6,4 @@ export { rngRelayAbi } from "./abis/RngRelay";
 export { twabControllerAbi } from "./abis/TwabController";
 
 export { DEPLOYMENTS, getDeployment } from "./deployments";
-export type { Deployment } from "./deployments";
+export type { Deployment } from "./deployment-types";

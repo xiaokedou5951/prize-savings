@@ -15,8 +15,8 @@ import {
 | 导出 | 说明 |
 |------|------|
 | `*Abi`（[src/abis/](src/abis/)） | 从 Foundry `contracts/out/**/*.json` 提取的 ABI，以 `as const` 数组导出，供 viem/wagmi 做字面量类型推断；`erc20Abi` 为手写最小集 |
-| `DEPLOYMENTS` | 按 chainId 索引的地址表，当前仅 `31337`（零地址占位，本地部署后回填） |
-| `getDeployment(chainId)` | 先读 `NEXT_PUBLIC_*` 环境变量覆盖（带地址正则校验），未设置再回落 `DEPLOYMENTS`；未知链抛错 |
+| `DEPLOYMENTS` | 按 chainId 索引的地址表，由 `deployments/<chainId>.json` 生成（`<chainId>.local.json` 整套覆盖） |
+| `getDeployment(chainId)` | 查生成后的完整映射；未知链抛错（提示补齐清单并 `pnpm contracts:generate`） |
 
 ## 消费方式
 
@@ -25,7 +25,7 @@ import {
 - Next.js：已在 `next.config.ts` 配置 `transpilePackages: ["@prize-savings/contracts"]`，workspace 依赖 `workspace:*`。
 - Node（keeper）：用 `tsx` 运行可直接吃 TS 源码；`tsc` 消费时需 NodeNext 解析。
 
-类型自检：`pnpm --filter @prize-savings/contracts build`（仅 `tsc --noEmit` 性质的检查，产物 `dist/` 不作为消费入口）。
+类型自检：`pnpm --filter @prize-savings/contracts build`（先 `generate` 再 `tsc -p tsconfig.json`，产物 `dist/` 不作为消费入口）。
 
 ## ABI 再生成
 
@@ -39,6 +39,10 @@ pnpm contracts:abis      # forge build --root contracts && node scripts/gen-abis
 
 生成物为确定性输出：接口未变时重跑无 diff，可据此检查 ABI 是否漂移。接口/事件变化后还须同步 [../../docs/architecture/module-contracts.md](../../docs/architecture/module-contracts.md) 的事件/接口表——跨模块接口改动不同步该文档视为不完整提交。
 
-## 地址回填
+## 部署清单
 
-本地部署后（部署流程见 [../../docs/architecture/deployment.md](../../docs/architecture/deployment.md)）：把 `Deploy.s.sol` stdout 的地址写入 `DEPLOYMENTS[31337]`，或在 `frontend/.env.local` 用 `NEXT_PUBLIC_*` 覆盖。
+地址事实源为 `deployments/<chainId>.json`（正式部署入库）。`getDeployment` 不再读 `NEXT_PUBLIC_*` 地址变量，链选择由 `NEXT_PUBLIC_CHAIN_ID`（前端）/ RPC chainId（keeper）决定。
+
+- 正式部署（测试网/主网）：`scripts/deploy-*.sh` 自动从 Foundry broadcast 解析地址写入 `<chainId>.json`。
+- 本地/临时部署：写入 `<chainId>.local.json`（不入库），同 chainId 整套覆盖正式清单。
+- 改清单后重跑 `pnpm contracts:generate`（或 `node ../../scripts/sync-deployments.mjs generate`），生成 `src/generated/deployments.ts` 与 `subgraph/networks.json`。

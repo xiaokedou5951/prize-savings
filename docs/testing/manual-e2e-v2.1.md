@@ -23,7 +23,7 @@ M0 集成后收益源由部署期环境变量三档回退决定（[Deploy.s.sol]
 
 覆盖：
 
-- 双链启动、部署、地址回填、钱包接入。
+- 双链启动、部署、部署清单生成、钱包接入。
 - 前端写路径：存款（approve + deposit）、赎回（withdraw）、领奖（claimPrize）。
 - `cast` 模拟 keeper：注入收益、清算、快进时间、开奖。
 - 三条全局不变量链上抽检：零损失 / 份额守恒 / TWAB 只读追溯。
@@ -63,18 +63,12 @@ export USER2=0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
 export LIQ=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 ```
 
-从 `frontend/.env.local` 读取 9 个部署地址：
+从部署清单读取 9 个地址（短变量供后续 cast 命令复用；存在 `<chainId>.local.json` 时会整套覆盖正式清单）。路径 A/B 用默认的 31337；路径 C（本地 fork 84532）在 §5.4 部署后执行 `CHAIN=84532` 重跑本块：
 
 ```bash
-USDC=$(grep '^NEXT_PUBLIC_USDC=' frontend/.env.local | cut -d= -f2)
-PRIZE=$(grep '^NEXT_PUBLIC_PRIZE_TOKEN=' frontend/.env.local | cut -d= -f2)
-YIELD=$(grep '^NEXT_PUBLIC_YIELD_VAULT=' frontend/.env.local | cut -d= -f2)
-TWAB=$(grep '^NEXT_PUBLIC_TWAB_CONTROLLER=' frontend/.env.local | cut -d= -f2)
-POOL=$(grep '^NEXT_PUBLIC_PRIZE_POOL=' frontend/.env.local | cut -d= -f2)
-RNG_RELAY=$(grep '^NEXT_PUBLIC_RNG_RELAY=' frontend/.env.local | cut -d= -f2)
-VRF=$(grep '^NEXT_PUBLIC_VRF_COORDINATOR=' frontend/.env.local | cut -d= -f2)
-VAULT=$(grep '^NEXT_PUBLIC_PRIZE_VAULT=' frontend/.env.local | cut -d= -f2)
-PAIR=$(grep '^NEXT_PUBLIC_LIQUIDATION_PAIR=' frontend/.env.local | cut -d= -f2)
+CHAIN=${CHAIN:-31337}
+eval "$(node scripts/sync-deployments.mjs show "$CHAIN" --shell)"
+# 只读核对单字段：node scripts/sync-deployments.mjs show "$CHAIN" --field prizePool
 ```
 
 ---
@@ -90,11 +84,11 @@ PAIR=$(grep '^NEXT_PUBLIC_LIQUIDATION_PAIR=' frontend/.env.local | cut -d= -f2)
 lsof -ti:8545 | xargs kill 2>/dev/null; sleep 1
 pnpm chain
 
-# 终端 2：默认 mock 路径部署，自动回填 frontend/.env.local
+# 终端 2：默认 mock 路径部署，写入 gitignored 的 31337.local.json（不入库）
 pnpm deploy:local
 ```
 
-预期：输出 9 地址 + `YvType : mock`，`.env.local` 9 个变量非空。
+预期：输出 9 地址 + `YvType : mock`，并写入 `packages/contracts/deployments/31337.local.json`；重跑 §2 的 `show` eval 后 `$USDC`/`$POOL` 等变量为本次部署地址。
 
 ### 3.2 存款 / 收益 / 清算 / 开奖 / 领奖
 
@@ -236,6 +230,7 @@ export VRF SUB_ID
 
 ```bash
 BASE_SEPOLIA_RPC_URL=http://127.0.0.1:8545 \
+LOCAL_OVERRIDE=1 \
 DEPLOYER_PRIVATE_KEY=$PK0 \
 USDC_ADDRESS=$BASE_USDC \
 YIELD_VAULT_ADDRESS=0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a \
@@ -251,14 +246,22 @@ cast send --rpc-url $RPC --private-key $PK0 $VRF "addConsumer(uint256,address)" 
 
 > 若想让首笔 draw 部署后立即可开奖（省去 §5.7 的 warp），可在部署时额外传 `DRAW_PERIOD_OFFSET=$(( $(date +%s) - 86400 + 5 ))`。但注意首笔窗口在过去、无中奖者；路径 C 推荐保留 §5.7 的 warp 方式，以便在窗口内存款后验证中奖/领奖。
 
-预期输出 `YvType : stata` 与 9 个地址。`deploy-testnet.sh` **自动回填** `frontend/.env.local`（设 `NEXT_PUBLIC_CHAIN_ID=84532`、`NEXT_PUBLIC_RPC_URL` 为部署所用 RPC、9 个合约地址；保留原有的 WalletConnect projectId），无需手动复制：
+预期输出 `YvType : stata` 与 9 个地址。因 RPC 指向 loopback（或显式传了 `LOCAL_OVERRIDE=1`），`deploy-testnet.sh` 把这 9 个地址写入 **gitignored 的 `packages/contracts/deployments/84532.local.json`**，整套覆盖正式 `84532.json`（不会污染已入库的真实测试网清单），同时把 `NEXT_PUBLIC_CHAIN_ID=84532`、`NEXT_PUBLIC_RPC_URL` 写入 `frontend/.env.local`（保留原有 WalletConnect projectId；合约地址不再写 env）。部署后在当前 shell 载入本次 fork 地址：
 
 ```bash
-# 部署完成后 .env.local 已被脚本自动写入，直接重启前端即可。
-# 如需手动校验：cat frontend/.env.local | grep NEXT_PUBLIC_
+# 存在 84532.local.json 时 show 自动整套覆盖正式 84532.json
+eval "$(node scripts/sync-deployments.mjs show 84532 --shell)"
+node scripts/sync-deployments.mjs show 84532 --field prizePool   # 只读核对
 ```
 
-> 注意：stata 路径下 Deploy.s.sol 不部署 USDC / YieldVault（直接复用 fork 上的官方合约），部署者 nonce 序列与 mock 路径不同，**`DEPLOYMENTS[31337]` 的硬编码地址完全不适用**，必须以本次 `deploy-testnet.sh` 输出的地址为准。`getDeployment()` 对未在 `DEPLOYMENTS` 登记的链（如 84532）完全由 `NEXT_PUBLIC_*` env 解析地址，**无需往 `DEPLOYMENTS` 里加 84532 条目**。env 用静态字面量读取，浏览器端可被 Next.js 内联；改完 `.env.local` 后必须**重启 `pnpm frontend:dev`** 才生效。
+> 注意：stata 路径下 Deploy.s.sol 不部署 USDC / YieldVault（直接复用 fork 上的官方合约），部署者 nonce 序列与 mock 路径不同，**31337 确定性地址完全不适用**，必须以本次 `deploy-testnet.sh` 写入的 `84532.local.json` 为准。前端经 `@prize-savings/contracts` 生成的 `getDeployment(84532)` 解析地址；切换 chainId/RPC 或重新部署后必须**重启 `pnpm frontend:dev`**。
+>
+> **fork 联调结束后恢复真实测试网清单**：删除本地覆盖并重跑生成，然后重启前端：
+>
+> ```bash
+> rm packages/contracts/deployments/84532.local.json
+> pnpm contracts:generate
+> ```
 
 #### 5.4.1 前端 RPC 指向本地 fork（必需）
 
@@ -475,8 +478,8 @@ cast call $YIELD "totalSupply()(uint256)" --rpc-url $RPC
 | `cast send --from $AAVE_POOL --unlocked` 报 `Out of gas: gas required exceeds allowance: 0` | 被冒充的 `AAVE_POOL` 地址在 fork 上 ETH 余额为 0，`--unlocked` 只免签名不免 gas → 先 `cast rpc anvil_setBalance $AAVE_POOL $(cast to-hex $(cast to-wei 1 ether)) --rpc-url $RPC` 充 ETH（注意参数是十六进制，`0x1000000000000000000` ≈ 4722 ETH 非 1 ETH；见 §5.3 步骤 2a） |
 | 路径 C 部署后 `YvType` 不是 `stata` | `USDC_ADDRESS` / `YIELD_VAULT_ADDRESS` 未透传到 `forge script` → 确认在运行 `pnpm deploy:testnet` 前已正确传参，或直接用 `forge script Deploy.s.sol` 显式传参 |
 | 路径 C 部署报「必须设置 `VRF_SUB_ID`」或 revert `DeployVrfConfigRequired` | fork 保持 84532 → `Deploy.s.sol` 走非本地分支，要求 `VRF_COORDINATOR` / `VRF_KEY_HASH` / `VRF_SUB_ID` 齐全。按 §5.4 先在 fork 部署 `VRFCoordinatorV2_5Mock`、创建订阅取 `SUB_ID`，再把 `VRF_COORDINATOR=$VRF VRF_SUB_ID=$SUB_ID` 传给 `pnpm deploy:testnet` |
-| 路径 C `requestDraw` 后 `pendingRequestId` 不归零 / 无回调 | fork 上真实 Coordinator 不会回调（无预言机监听）。确认 §5.4 已部署 mock 且 `NEXT_PUBLIC_VRF_COORDINATOR` = mock 地址，用 `cast send $VRF "fulfillRandomWords(uint256,address)" $REQ_ID $RNG_RELAY` 手动触发回调；若 `pendingRequestId` 仍不归零，检查是否已 `addConsumer` |
-| 路径 C 前端显示「奖池未部署或地址未配置」 | 两个叠加原因：① `getDeployment(84532)` 因 `DEPLOYMENTS` 无 84532 条目直接抛错；② 旧代码用动态 `process.env[key]` 读 env，浏览器端无法内联。已修复（`packages/contracts/src/deployments.ts`：未知链由 env 解析 + 静态字面量读 env）。确认 `.env.local` 9 个 `NEXT_PUBLIC_*` 地址非空、`NEXT_PUBLIC_CHAIN_ID=84532`，然后**重启 `pnpm frontend:dev`**（env 在构建时内联，热更新不生效） |
+| 路径 C `requestDraw` 后 `pendingRequestId` 不归零 / 无回调 | fork 上真实 Coordinator 不会回调（无预言机监听）。确认 §5.4 已部署 mock，且 `eval "$(node scripts/sync-deployments.mjs show 84532 --shell)"` 后的 `$VRF`（等价 `node scripts/sync-deployments.mjs show 84532 --field vrfCoordinator`）就是该 mock 地址，再用 `cast send $VRF "fulfillRandomWords(uint256,address)" $REQ_ID $RNG_RELAY` 手动触发回调；若 `pendingRequestId` 仍不归零，检查是否已 `addConsumer` |
+| 路径 C 前端显示「奖池未部署或地址未配置」 | 确认 fork 部署已生成 `packages/contracts/deployments/84532.local.json`（`node scripts/sync-deployments.mjs show 84532` 能列出 9 个地址；local 缺失时会回落到正式 84532.json 而非 fork 地址），且 `frontend/.env.local` 含 `NEXT_PUBLIC_CHAIN_ID=84532`，然后**重启 `pnpm frontend:dev`**（chainId 在启动时读取，热更新不生效）。fork 联调结束删除该 local 文件并重跑 `pnpm contracts:generate` 恢复真实测试网清单 |
 | 路径 C `requestDraw` revert `RngRelayDrawNotReady` | 时间未到：`nextDrawStart() = 部署时间戳 + 1 天 × 期数` → 先 `evm_increaseTime` 再 `evm_mine` |
 | 路径 C warp 后 `liquidatableBalanceOf` 仍为 0 | **Aave 惰性计息**：`liquidityIndex` 仅在储备状态变更时推进 → 先 poke（任意 Aave supply/withdraw 交易）再读取 |
 | 路径 C poke 后 `liquidatableBalanceOf` 增长极小 | Aave 真实利率年化约 4–6%，30 天 1000 USDC 本金收益约 3–5 USDC，属正常；若需更大奖池可增大本金或 warp 更久 |

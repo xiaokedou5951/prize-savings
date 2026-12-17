@@ -13,6 +13,7 @@
     "deploy:mainnet": "bash scripts/deploy-mainnet.sh",
     "contracts:build": "forge build --root contracts",
     "contracts:abis": "forge build --root contracts && node scripts/gen-abis.mjs",
+    "contracts:generate": "pnpm --filter @prize-savings/contracts generate",
     "contracts:test": "forge test --root contracts",
     "frontend:dev": "pnpm --filter @prize-savings/frontend dev",
     "frontend:build": "pnpm --filter @prize-savings/frontend build",
@@ -22,6 +23,7 @@
     "subgraph:render": "pnpm --filter @prize-savings/subgraph render",
     "subgraph:codegen": "pnpm --filter @prize-savings/subgraph codegen",
     "subgraph:build": "pnpm --filter @prize-savings/subgraph build",
-    "subgraph:deploy": "pnpm --filter @prize-savings/subgraph deploy"
+    "subgraph:deploy": "pnpm --filter @prize-savings/subgraph deploy",
+    "postinstall": "pnpm contracts:generate"
   }
 }

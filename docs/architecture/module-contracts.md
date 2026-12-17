@@ -10,16 +10,17 @@ flowchart LR
     OUT -->|pnpm contracts:abis<br/>scripts/gen-abis.mjs| ABI["packages/contracts/src/abis/*.ts<br/>（TS as const，viem 字面量类型）"]
     OUT -->|同一脚本| SG["subgraph/abis/*.json<br/>（原始 JSON，graph-cli 引用）"]
     ABI --> IDX["packages/contracts/src/index.ts"]
-    DEP["packages/contracts/src/deployments.ts<br/>地址 SSOT"] --> IDX
-    DEP -.副本.-> NET["subgraph/networks.json<br/>（地址/startBlock 副本）"]
+    DEP["packages/contracts/deployments/*.json<br/>部署清单 SSOT"] -->|sync-deployments.mjs generate| GEN["src/generated/deployments.ts<br/>（DEPLOYMENTS）"]
+    GEN --> IDX
+    DEP -.生成.-> NET["subgraph/networks.json<br/>（地址/startBlock）"]
     IDX --> FE["frontend<br/>transpilePackages 源码直编"]
-    IDX -.未来.-> KP["keeper"]
+    IDX --> KP["keeper"]
     SG --> SUBGRAPH["subgraph.yaml dataSources<br/>prepare.mjs 渲染"]
     NET --> SUBGRAPH
     SUBGRAPH -.查询.-> FE
 ```
 
-图注：上游只有 `contracts/` 一个事实源；TS 侧只允许消费 `@prize-savings/contracts` 的导出，禁止在业务代码内联手写 ABI。`subgraph/abis/*.json` 与 TS ABI 同源（都从 `contracts/out` 抽 `abi` 数组），由同一脚本单向产出；`subgraph/networks.json` 是 `DEPLOYMENTS` 地址的副本（见 §2 副本链路说明）。前端历史开奖/领取数据另经运行中的 subgraph 查询服务读取，端点由 `DEPLOYMENTS.subgraphUrl` 提供（P2-4）。
+图注：上游只有 `contracts/` 一个事实源；TS 侧只允许消费 `@prize-savings/contracts` 的导出，禁止在业务代码内联手写 ABI。`subgraph/abis/*.json` 与 TS ABI 同源（都从 `contracts/out` 抽 `abi` 数组），由同一脚本单向产出；`subgraph/networks.json` 由 `deployments/*.json` 经 `sync-deployments.mjs generate` 生成（见 §2 副本链路说明）。前端历史开奖/领取数据另经运行中的 subgraph 查询服务读取，端点由 `Deployment.subgraphUrl` 提供（P2-4）。
 
 **再生成（一条命令）**：仓库根执行 `pnpm contracts:abis`，会先 `forge build` 再运行 [scripts/gen-abis.mjs](../../scripts/gen-abis.mjs) 覆盖写出 5 个 TS ABI 文件 **外加 4 个 subgraph 用的原始 JSON ABI**（PrizeVault / PrizePool / LiquidationPair / RngRelay）；`erc20Abi` 是手写最小集不在生成范围内。生成器输出是确定性的（`JSON.stringify(abi, null, 2)`），接口未变时重跑不应产生 diff，CI 对 `packages/contracts/src/abis` 与 `subgraph/abis` 两个目录都做 `git diff --exit-code` 校验。
 
@@ -36,7 +37,7 @@ flowchart LR
 
 **有意不导出的 ABI**：`AaveYieldVault`（收益源适配器）不在 `gen-abis.mjs` 生成目标内——它只被 PrizeVault 以 `IERC4626` 语义消费，前端/keeper 均不直接调用；且适配器仅在无 Aave StataToken 的市场作为部署期回退存在（[ADR-0005](../decisions/ADR-0005-yield-source-stata-first.md)），ABI 不进 SDK 可避免消费方对可选组件产生依赖。
 
-**地址 SSOT**：[deployments.ts](../../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[chainId]` 为缺省值，`getDeployment(chainId)` 允许 `NEXT_PUBLIC_*` 环境变量逐项覆盖（含正则校验）。31337 为零配置本地部署的固定地址；84532（Base Sepolia）已于 2026-12-02 真实部署后回填（回填流程见 [deployment.md](deployment.md) 的测试网 runbook）。
+**地址 SSOT**：[deployments/](../../packages/contracts/deployments/) 的 `<chainId>.json` 为事实源，经 `sync-deployments.mjs generate` 生成 `DEPLOYMENTS`（`getDeployment(chainId)` 只查生成映射，不再读 `NEXT_PUBLIC_*` 地址变量）。正式部署入库；本地/临时部署写入 `<chainId>.local.json` 整套覆盖。31337 为零配置本地部署的固定地址；84532（Base Sepolia）已于 2026-12-02 真实部署后回填（回填流程见 [deployment.md](deployment.md) 的测试网 runbook）。
 
 ## 2. 事件 → subgraph 映射
 
@@ -59,9 +60,9 @@ subgraph **已落地（P2-3）**：[schema.graphql](../../subgraph/schema.graphq
 >
 > `Liquidation` 事件携带的是**钳制后**的实际成交值：当请求 `amountOut` 超过 `liquidatableBalanceOf()` 时合约先上钳再成交，请求量与成交量不同时以事件值为准（测试见 `LiquidationPair.t.sol` 的两个 swap 用例）。无可清算 yield（`amountOut == 0`）时不成交也不抛事件。
 >
-> **副本链路**：`subgraph/abis/*.json` 由 `scripts/gen-abis.mjs` 从 `contracts/out` 单向生成（与 TS ABI 同源）；`subgraph/networks.json` 的地址/startBlock 是 `DEPLOYMENTS` 的副本——改地址或事件时须同 PR 同步这三处（生成器重跑 + `subgraph.yaml` 重新渲染），CI 会校验无 diff。
+> **副本链路**：`subgraph/abis/*.json` 由 `scripts/gen-abis.mjs` 从 `contracts/out` 单向生成（与 TS ABI 同源）；`subgraph/networks.json` 由 `sync-deployments.mjs generate` 从 `deployments/*.json` 生成（本地用 `networks.local.json` 整套覆盖）——改地址或事件时须同 PR 同步（生成器重跑 + `subgraph.yaml` 重新渲染），CI 会校验无 diff。
 >
-> 前端的开奖/领取历史已切换为查 subgraph（见 [use-draws.ts](../../frontend/src/hooks/use-draws.ts)），端点取自 `DEPLOYMENTS.subgraphUrl`（可用 `NEXT_PUBLIC_SUBGRAPH_URL` 覆盖），不再用 `getContractEvents` 直读。
+> 前端的开奖/领取历史已切换为查 subgraph（见 [use-draws.ts](../../frontend/src/hooks/use-draws.ts)），端点取自 `Deployment.subgraphUrl`（来自部署清单），不再用 `getContractEvents` 直读。
 
 ## 3. keeper ↔ 合约交互面
 
@@ -99,6 +100,6 @@ keeper 不直接触碰 PrizeVault 的资金路径，只经由 `LiquidationPair` 
 
 ## 4. 前端消费约定
 
-- 只读批量请求统一走 wagmi `useReadContracts`（multicall），写交易走 `useWriteContract` + `waitForTransactionReceipt`，hooks 清单见 [frontend/ARCHITECTURE.md](../../frontend/ARCHITECTURE.md)。唯一例外：历史开奖/领取数据走 subgraph GraphQL（端点取自 `Deployment.subgraphUrl`，env `NEXT_PUBLIC_SUBGRAPH_URL` 可覆盖），不走链上 `getContractEvents`。
+- 只读批量请求统一走 wagmi `useReadContracts`（multicall），写交易走 `useWriteContract` + `waitForTransactionReceipt`，hooks 清单见 [frontend/ARCHITECTURE.md](../../frontend/ARCHITECTURE.md)。唯一例外：历史开奖/领取数据走 subgraph GraphQL（端点取自 `Deployment.subgraphUrl`，来自部署清单），不走链上 `getContractEvents`。
 - viem 类型映射：`uint8/uint32 → number`、`uint256/address` 之外的动态类型按 viem 默认；所有 `uint256` 以 `bigint` 处理，UI 层经 [format.ts](../../frontend/src/lib/format.ts) 格式化。
-- 链与地址：`chains = [foundry, baseSepolia]`，`NEXT_PUBLIC_CHAIN_ID` 选择默认链（31337 / 84532，见 [chains.ts](../../frontend/src/lib/config/chains.ts)）；地址解析经 `useDeployment()`（env 覆盖 → `DEPLOYMENTS`），零地址占位或 `DEPLOYMENTS[84532]` 未回填时各查询 hook 整体 `enabled: false`。
+- 链与地址：`chains = [foundry, baseSepolia]`，`NEXT_PUBLIC_CHAIN_ID` 选择默认链（31337 / 84532，见 [chains.ts](../../frontend/src/lib/config/chains.ts)）；地址解析经 `useDeployment()`（`getDeployment` 查生成映射），零地址占位或该链清单缺失时各查询 hook 整体 `enabled: false`。

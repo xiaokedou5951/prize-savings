@@ -43,7 +43,7 @@
 
 - **已部署验证**：Base Sepolia（chainId 84532），9 合约，YvType=stata，真实 VRF v2.5 回调开奖通过（见 [project-status.md](../project-status.md) §2.2 与 [testing/manual-e2e-v2.1.md](../testing/manual-e2e-v2.1.md) §7.2）。
 - **主网**：尚未部署（M1，待审计通过）。仅做过零资金 fork dry-run（[manual-e2e-v2.1.md](../testing/manual-e2e-v2.1.md) §7.1）。
-- **部署地址 SSOT**：[packages/contracts/src/deployments.ts](../../packages/contracts/src/deployments.ts)（`DEPLOYMENTS`，含 31337 与 84532）——审计员核对地址时以此为准，本文不复制。
+- **部署地址 SSOT**：[packages/contracts/deployments/](../../packages/contracts/deployments/)（`<chainId>.json`，含 31337 与 84532）与 `getDeployment()`——审计员核对地址时以此为准，本文不复制。
 - 部署配置矩阵（环境变量 → 实现选择）见 [architecture/deployment.md](../architecture/deployment.md)。
 
 ## 5. 构建与依赖版本

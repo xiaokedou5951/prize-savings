@@ -5,7 +5,8 @@
   "main": "src/index.ts",
   "types": "src/index.ts",
   "scripts": {
-    "build": "tsc -p tsconfig.json"
+    "generate": "node ../../scripts/sync-deployments.mjs generate",
+    "build": "node ../../scripts/sync-deployments.mjs generate && tsc -p tsconfig.json"
   },
   "devDependencies": {
     "@types/node": "^22",

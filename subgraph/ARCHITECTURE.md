@@ -23,7 +23,7 @@ The Graph 索引服务（graph-cli 0.96 + graph-ts 0.38 / AssemblyScript）。�
 - 默认渲染 **84532（Base Sepolia）**：`network: base-sepolia`，`startBlock: 65553079`（PrizePool 合约创建块 65553089 前推 10，覆盖构造期 `DrawManagerSet`）。
 - 本地 anvil：`SUBGRAPH_NETWORK=31337` → `network: mainnet`，`startBlock: 0`（本地 graph-node 的 ethereum provider 需把 `mainnet` 映射到 anvil RPC）。
 
-`networks.json` 的地址/startBlock 是 `packages/contracts` `DEPLOYMENTS` 的**副本**（见 [module-contracts.md §2](../docs/architecture/module-contracts.md) 副本链路）；改地址须三处同改（`DEPLOYMENTS` → `networks.json` → 重渲染 `subgraph.yaml`）。
+`networks.json` 由 `scripts/sync-deployments.mjs generate` 从 `packages/contracts/deployments/<chainId>.json` 生成（见 [module-contracts.md §2](../docs/architecture/module-contracts.md) 副本链路）；本地部署可用 gitignored 的 `networks.local.json` 整套覆盖当前链。改地址只需更新 JSON 清单并重跑 `pnpm contracts:generate`，无需手工同改多处。
 
 ## ABI 副本链路
 

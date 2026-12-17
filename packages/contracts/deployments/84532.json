@@ -1,0 +1,15 @@
+{
+  "chainId": 84532,
+  "network": "base-sepolia",
+  "startBlock": 65553079,
+  "subgraphUrl": "https://api.studio.thegraph.com/query/1758189/prize-savings/0.1.0",
+  "usdc": "0xba50Cd2A20f6DA35D788639E581bca8d0B5d4D5f",
+  "prizeToken": "0xE76019C7A9e10081f0b4E9069cCD6c76Df3b10Fe",
+  "yieldVault": "0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a",
+  "twabController": "0x9766dfA8bd7A0C8df6D43E9e2CFF46642DC2E2d9",
+  "prizePool": "0xE298cbEF9a06C49d0d56b639D200F9457f604612",
+  "rngRelay": "0xe989F59B8884dE3E4D6D95121675074734Aa971e",
+  "vrfCoordinator": "0x5C210eF41CD1a72de73bF76eC39637bB0d3d7BEE",
+  "prizeVault": "0xfE07F79A8BB3881b9DC06Ae46b508624a31013EB",
+  "liquidationPair": "0x8Cc88e85ca6196c6cef44C2Efa4298fb929B34d8"
+}

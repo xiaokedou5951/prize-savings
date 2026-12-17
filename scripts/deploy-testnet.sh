@@ -52,55 +52,40 @@ for v in USDC_ADDRESS PRIZE_TOKEN_ADDRESS YIELD_VAULT_ADDRESS AAVE_POOL AAVE_ATO
   [ -n "${!v:-}" ] && export "$v"
 done
 
+# 本地 fork 保护：RPC 指向 loopback（如 manual-e2e-v2.1 路径 C 的 127.0.0.1 fork）时，
+# 默认写入 gitignored 的 84532.local.json 整套覆盖，避免 fork 临时地址覆盖已入库的真实
+# 84532.json。可用 LOCAL_OVERRIDE=1/0 显式强制（1=local 覆盖，0=正式清单）。
+case "$BASE_SEPOLIA_RPC_URL" in
+  http://127.0.0.1:*|http://localhost:*|http://[::1]:*|https://127.0.0.1:*|https://localhost:*)
+    IS_LOOPBACK=1 ;;
+  *)
+    IS_LOOPBACK=0 ;;
+esac
+LOCAL_OVERRIDE="${LOCAL_OVERRIDE:-$IS_LOOPBACK}"
+INGEST_FLAGS=(--shell)
+MANIFEST_BASENAME="84532.json"
+if [ "$LOCAL_OVERRIDE" = "1" ]; then
+  INGEST_FLAGS+=(--local)
+  MANIFEST_BASENAME="84532.local.json"
+fi
+
 echo ">> 部署合约到 Base Sepolia (chainId 84532) [VRF_COORDINATOR=${VRF_COORDINATOR}]..."
 DEPLOYER_PRIVATE_KEY="$DEPLOYER_PRIVATE_KEY" TWAB_MODE="${TWAB_MODE:-simple}" \
   forge script contracts/script/Deploy.s.sol --root "$ROOT_DIR/contracts" \
     --rpc-url "$BASE_SEPOLIA_RPC_URL" --broadcast 2>&1 | tee "$OUT_FILE"
 
-# 从 Deploy.s.sol 的 console.log 输出中按标签提取地址（与 deploy-local.sh 同约定）
-extract_address() {
-  local label=$1
-  grep "^[[:space:]]*${label}" "$OUT_FILE" | grep -Eo '0x[0-9a-fA-F]{40}' | head -n 1 || true
+# 从 Foundry broadcast 结构化产物解析 9 个地址，写入部署清单并触发 generate。
+DEPLOY_VARS=$(node "$ROOT_DIR/scripts/sync-deployments.mjs" ingest 84532 "${INGEST_FLAGS[@]}") || {
+  echo "错误：解析部署产物（broadcast/run-latest.json）失败" >&2
+  exit 1
 }
+eval "$DEPLOY_VARS"
 
-USDC=$(extract_address "USDC")
-PRIZE_TOKEN=$(extract_address "PrizeToken")
-YIELD_VAULT=$(extract_address "YieldVault")
-TWAB_CONTROLLER=$(extract_address "Twab")
-PRIZE_POOL=$(extract_address "PrizePool")
-RNG_RELAY=$(extract_address "RngRelay")
-PRIZE_VAULT=$(extract_address "PrizeVault")
-LIQUIDATION_PAIR=$(extract_address "LiqPair")
+# YvType 仅用于日志展示，仍从部署 stdout 提取（非地址）。
 YV_TYPE=$(sed -n 's/^[[:space:]]*YvType[[:space:]]*: *//p' "$OUT_FILE" | tail -n 1 || true)
 
-# VRF Coordinator：取部署输出里实际使用的地址（非本地链即上方 VRF_COORDINATOR 的值），
-# 缺省回落已 export 的默认/覆盖值。不再硬编码，避免地址漂移。
-VRF_COORDINATOR_DEPLOYED=$(extract_address "VrfCoord")
-VRF_COORDINATOR="${VRF_COORDINATOR_DEPLOYED:-$VRF_COORDINATOR}"
-
-MISSING=()
-for pair in \
-  "NEXT_PUBLIC_USDC=$USDC" \
-  "NEXT_PUBLIC_PRIZE_TOKEN=$PRIZE_TOKEN" \
-  "NEXT_PUBLIC_YIELD_VAULT=$YIELD_VAULT" \
-  "NEXT_PUBLIC_TWAB_CONTROLLER=$TWAB_CONTROLLER" \
-  "NEXT_PUBLIC_PRIZE_POOL=$PRIZE_POOL" \
-  "NEXT_PUBLIC_RNG_RELAY=$RNG_RELAY" \
-  "NEXT_PUBLIC_VRF_COORDINATOR=$VRF_COORDINATOR" \
-  "NEXT_PUBLIC_PRIZE_VAULT=$PRIZE_VAULT" \
-  "NEXT_PUBLIC_LIQUIDATION_PAIR=$LIQUIDATION_PAIR"; do
-  val=${pair#*=}
-  if [ -z "$val" ]; then
-    MISSING+=("${pair%%=*}")
-  fi
-done
-if [ ${#MISSING[@]} -ne 0 ]; then
-  echo "错误：部署输出缺少地址：${MISSING[*]}" >&2
-  exit 1
-fi
-
 # 自动回填 frontend/.env.local（与 deploy-local.sh 同逻辑），
-# getDeployment 对 84532 完全由 NEXT_PUBLIC_* env 解析，无需改 deployments.ts。
+# 只回填 chainId / RPC，保留旧 WalletConnect projectId；合约地址已写入部署清单，不再写 env。
 ENV_TEMPLATE="$ROOT_DIR/frontend/.env.example"
 ENV_LOCAL="$ROOT_DIR/frontend/.env.local"
 if [ ! -f "$ENV_TEMPLATE" ]; then
@@ -117,23 +102,17 @@ else
   }
   set_var NEXT_PUBLIC_CHAIN_ID 84532
   set_var NEXT_PUBLIC_RPC_URL "$BASE_SEPOLIA_RPC_URL"
-  set_var NEXT_PUBLIC_USDC "$USDC"
-  set_var NEXT_PUBLIC_PRIZE_TOKEN "$PRIZE_TOKEN"
-  set_var NEXT_PUBLIC_YIELD_VAULT "$YIELD_VAULT"
-  set_var NEXT_PUBLIC_TWAB_CONTROLLER "$TWAB_CONTROLLER"
-  set_var NEXT_PUBLIC_PRIZE_POOL "$PRIZE_POOL"
-  set_var NEXT_PUBLIC_RNG_RELAY "$RNG_RELAY"
-  set_var NEXT_PUBLIC_VRF_COORDINATOR "$VRF_COORDINATOR"
-  set_var NEXT_PUBLIC_PRIZE_VAULT "$PRIZE_VAULT"
-  set_var NEXT_PUBLIC_LIQUIDATION_PAIR "$LIQUIDATION_PAIR"
   if [ -n "$EXISTING_PROJECT_ID" ]; then
     set_var NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID "$EXISTING_PROJECT_ID"
   fi
-  ENV_FILLED="（已自动回填 ${ENV_LOCAL}）"
+  ENV_FILLED="（已回填 ${ENV_LOCAL} 的 chainId/RPC）"
 fi
 
 echo ""
-echo "✓ 部署完成（YvType=${YV_TYPE:-unknown}）。地址："
+echo "✓ 部署完成（YvType=${YV_TYPE:-unknown}），地址已写入 packages/contracts/deployments/${MANIFEST_BASENAME}"
+if [ "$LOCAL_OVERRIDE" = "1" ]; then
+  echo "  注意：当前为 local 整套覆盖（gitignored）；fork 联调结束后删除该文件并重跑 pnpm contracts:generate 即恢复正式 84532.json"
+fi
 echo "  USDC              $USDC"
 echo "  PrizeToken        $PRIZE_TOKEN"
 echo "  YieldVault        $YIELD_VAULT"
@@ -145,7 +124,7 @@ echo "  PrizeVault        $PRIZE_VAULT"
 echo "  LiquidationPair   $LIQUIDATION_PAIR"
 echo ""
 echo "下一步："
-echo "  1) ${ENV_FILLED:-手动把地址填入 frontend/.env.local 并设 NEXT_PUBLIC_CHAIN_ID=84532}"
+echo "  1) ${ENV_FILLED:-手动把 frontend/.env.local 设 NEXT_PUBLIC_CHAIN_ID=84532}"
 echo "  2) 【必做】在 vrf.chain.link 把 RngRelay 加为订阅 consumer（或订阅 owner 调 addConsumer），"
 echo "     否则 requestDraw 会 revert InvalidConsumer"
 echo "  3) 校验接线：cast call \$POOL drawManager()==RngRelay、cast call \$RNG_RELAY subId()==$VRF_SUB_ID"

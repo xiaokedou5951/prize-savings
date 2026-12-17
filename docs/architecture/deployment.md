@@ -29,7 +29,7 @@
 
 ### Aave 参考地址
 
-来源：[bgd-labs/aave-address-book](https://github.com/bgd-labs/aave-address-book)（2026-10 核验）。外部协议地址不属本仓库 SSOT 管辖（[deployments.ts](../../packages/contracts/src/deployments.ts) 只承载本仓库合约），使用前建议与来源再核对。
+来源：[bgd-labs/aave-address-book](https://github.com/bgd-labs/aave-address-book)（2026-10 核验）。外部协议地址不属本仓库 SSOT 管辖（[deployments/](../../packages/contracts/deployments/) 只承载本仓库合约），使用前建议与来源再核对。
 
 Base 主网（fork 测试用）：
 
@@ -157,10 +157,10 @@ VRF_SUB_ID=<VRF subscription id> \
 
 部署后必做：
 
-1. **地址已自动回填**：`deploy-testnet.sh` 会把 8 个地址 + `NEXT_PUBLIC_CHAIN_ID=84532` 写入 `frontend/.env.local`（保留 WalletConnect projectId）。`getDeployment()` 对未在 `DEPLOYMENTS` 登记的链（如 84532）完全由 `NEXT_PUBLIC_*` env 解析，无需改源码。
+1. **地址已自动写入清单**：`deploy-testnet.sh` 从 Foundry broadcast 解析 9 个地址写入 `packages/contracts/deployments/84532.json`（并触发 generate），同时把 `frontend/.env.local` 设为 `NEXT_PUBLIC_CHAIN_ID=84532`（保留 WalletConnect projectId）。`getDeployment(84532)` 直接查生成映射解析地址，无需改源码。
 2. **VRF consumer 注册**：在 Chainlink Subscription Manager 中将部署得到的 RngRelay 地址添加为订阅 consumer（或由订阅 owner 调 `addConsumer(subId, rngRelay)`）。未添加则 `requestDraw` 会 revert `InvalidConsumer`。
-3. **生产 SSOT（可选）**：若要把真实 Base Sepolia 地址固化为团队共享的 SSOT，可把 8 个地址补入 [deployments.ts](../../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[84532]` 并同 PR 提交。此时 env 仍可覆盖（优先级更高），便于本地 fork 测试用不同地址。**禁止预填占位假地址**。
-4. **前端切换**：确认 `frontend/.env.local` 中 `NEXT_PUBLIC_CHAIN_ID=84532` 且 8 个地址非空，`pnpm frontend:build` 验证。
+3. **提交部署清单**：84532 地址已写入 `packages/contracts/deployments/84532.json`（随仓库共享，作为团队 SSOT），同 PR 提交即可。**禁止预填占位假地址**。
+4. **前端切换**：确认 `frontend/.env.local` 中 `NEXT_PUBLIC_CHAIN_ID=84532`（地址由清单解析，无需 env 地址），`pnpm frontend:build` 验证。
 5. **接线校验**：`cast call $PRIZE_POOL "drawManager()(address)"` 应等于 RngRelay；`cast call $RNG_RELAY "subId()(uint256)"` 应等于配置的 `VRF_SUB_ID`；`cast call $RNG_RELAY "pendingRequestId()(uint256)"` 应为 0。
 6. **rounding buffer 已由部署脚本自动播种（先于任何用户存款）**：`PrizeVault` 把 `convertToShares/Assets` 设为恒等映射（本金 1:1），而真实 StataToken 存/取款各向下取整约 1 单位 → 首笔存款后 `totalAssets() < totalSupply()`，全额 `redeem` 会 revert `ERC20: transfer amount exceeds balance`。`Deploy.s.sol` 在非 mock 收益源（stata / aave-adapter）部署末尾，自动由部署者向 `PrizeVault` **直接转账** `PRIZE_VAULT_BUFFER`（默认 5 USDC，普通 `transfer`，不调 `deposit`、不 mint 份额）做实 buffer；部署者 USDC 余额不足会 revert `DeployVaultBufferInsufficient`。mock 本地路径无舍入，跳过。设 `PRIZE_VAULT_BUFFER=0` 可跳过自动播种（需手动补），后续 buffer 耗尽时也可手动 top-up：
    ```bash
@@ -195,7 +195,7 @@ VRF_SUB_ID=<VRF subscription id> \
 
 ### 1. dry-run（零成本模拟，必做）
 
-`scripts/deploy-mainnet.sh` 会强制校验：RPC chainId==8453、必填 env、`VRF_COORDINATOR`/奖币/USDC/收益源 `cast code` 非空、`VRF_KEY_HASH` 已在 Coordinator 注册、禁止 `DRAW_PERIOD_OFFSET`。`DRY_RUN=1` 时 forge 不带 `--broadcast`，不写 `.env.local`：
+`scripts/deploy-mainnet.sh` 会强制校验：RPC chainId==8453、必填 env、`VRF_COORDINATOR`/奖币/USDC/收益源 `cast code` 非空、`VRF_KEY_HASH` 已在 Coordinator 注册、禁止 `DRAW_PERIOD_OFFSET`。`DRY_RUN=1` 时 forge 不带 `--broadcast`，不读 broadcast、不写清单与 `.env.local`：
 
 ```bash
 BASE_RPC_URL=https://mainnet.base.org \
@@ -211,7 +211,7 @@ DRY_RUN=1 pnpm deploy:mainnet
 
 ### 2. 真实广播（人工执行）
 
-去掉 `DRY_RUN=1` 执行同一命令。脚本广播后从输出提取 9 个地址并回填 `frontend/.env.local`（`NEXT_PUBLIC_CHAIN_ID=8453`，保留已有 WalletConnect projectId）。**记录部署区块号**（subgraph startBlock 用，取部署区块或前推少量）。
+去掉 `DRY_RUN=1` 执行同一命令。脚本广播后从 Foundry broadcast 解析 9 个地址写入 `packages/contracts/deployments/8453.json`（并触发 generate），`frontend/.env.local` 只回填 `NEXT_PUBLIC_CHAIN_ID=8453`（保留已有 WalletConnect projectId）。**记录部署区块号**（subgraph startBlock 已在清单中自动推导为最小部署块高，可按需前推）。
 
 ### 3. 部署后必做（顺序敏感）
 
@@ -239,9 +239,9 @@ DRY_RUN=1 pnpm deploy:mainnet
 
 ### 4. SSOT / subgraph / 前端 / keeper 收口
 
-1. **回填 SSOT**：把 9 个真实地址写入 [deployments.ts](../../packages/contracts/src/deployments.ts) 的 `DEPLOYMENTS[8453]`（subgraphUrl 可稍后补）；把 4 个 dataSource 地址 + `startBlock` 写入 [subgraph/networks.json](../../subgraph/networks.json) 的 `8453`（network=`base`）。**禁止预填占位假地址**。
-2. **主网 subgraph**：`SUBGRAPH_NETWORK=8453 pnpm subgraph:build` 重渲染 `subgraph.yaml`（CI 校验渲染产物与模板同步）→ 按 [subgraph/ARCHITECTURE.md](../../subgraph/ARCHITECTURE.md) 部署到 The Graph 去中心化网络（H4）；从 startBlock 回扫验证 `draws`/`drawRequests`/`deposits` 落库无 mapping 错误；端点回填 `DEPLOYMENTS[8453].subgraphUrl`。
-3. **前端主网构建**：`NEXT_PUBLIC_CHAIN_ID=8453 pnpm frontend:build` 须通过（wagmi `base` 链已支持；`DEPLOYMENTS[8453]` 回填后 SSR 解析到真实地址），再部署托管。
+1. **提交部署清单**：9 个真实地址已由脚本写入 [deployments/8453.json](../../packages/contracts/deployments/8453.json)，`subgraph/networks.json` 的 `8453`（network=`base`、startBlock、4 个 dataSource 地址）已由 generate 同步产出，同 PR 提交即可。**禁止预填占位假地址**。
+2. **主网 subgraph**：`SUBGRAPH_NETWORK=8453 pnpm subgraph:build` 重渲染 `subgraph.yaml`（CI 校验渲染产物与模板同步）→ 按 [subgraph/ARCHITECTURE.md](../../subgraph/ARCHITECTURE.md) 部署到 The Graph 去中心化网络（H4）；从 startBlock 回扫验证 `draws`/`drawRequests`/`deposits` 落库无 mapping 错误；Graph 端点确定后补 `deployments/8453.json` 的 `subgraphUrl` 并重跑 generate。
+3. **前端主网构建**：`NEXT_PUBLIC_CHAIN_ID=8453 pnpm frontend:build` 须通过（wagmi `base` 链已支持；`8453.json` 入清单后 SSR 解析到真实地址），再部署托管。
 4. **keeper 主网**：`keeper/.env` 配主网 `RPC_URL` 与清算钱包私钥（备 ETH + USDC，H3）→ 先 `LIQUIDATION_DRY_RUN=true pnpm keeper:start` 验证 `getDeployment(8453)` 地址解析与只读日志 → 再生产常驻（systemd/pm2）→ 观察至少一个完整开奖周期。
 5. **文档收口**：更新 [project-status.md](../project-status.md)（版本/commit/P3-3/硬证据/G7）、[known-risks.md](../audit/known-risks.md)（R11 奖币把关、R6 交接状态）、[manual-e2e-v2.1.md](../testing/manual-e2e-v2.1.md) 主网执行记录。
 
@@ -253,10 +253,7 @@ DRY_RUN=1 pnpm deploy:mainnet
 
 ## 已部署地址（SSOT）
 
-权威地址表在代码中：[packages/contracts/src/deployments.ts](../../packages/contracts/src/deployments.ts)。`DEPLOYMENTS[31337]` 已回填（anvil 零配置部署的确定性地址）；`DEPLOYMENTS[84532]` 已回填测试网真实部署；`DEPLOYMENTS[8453]` 待主网广播验证后按上文 runbook 回填（**禁止预填占位假地址**），未回填时前端可从 `NEXT_PUBLIC_*` env 读取地址。`pnpm deploy:local` / `pnpm deploy:testnet` / `pnpm deploy:mainnet` 均自动写入 `frontend/.env.local`（默认路径，不入库）。需要共享给团队或换种方式时也可以：
-
-1. 把 stdout 地址写入 `DEPLOYMENTS[84532]` / `DEPLOYMENTS[8453]`（随仓库共享，作为生产 SSOT）；或
-2. 依赖部署脚本自动写入的 `frontend/.env.local`（个人本地、不入库，适合本地 fork 联调）。
+权威地址表在代码中：[packages/contracts/deployments/](../../packages/contracts/deployments/)（`<chainId>.json`，经 `sync-deployments.mjs generate` 生成 `DEPLOYMENTS`）。`31337` 已登记（anvil 零配置部署的确定性地址）；`84532` 已登记测试网真实部署；`8453` 待主网广播验证后由脚本自动写入（**禁止预填占位假地址**），未登记时 `getDeployment(8453)` 会抛错。`pnpm deploy:local` 写入 `31337.local.json`（不入库，本地整套覆盖），`pnpm deploy:testnet` / `deploy:mainnet` 写入正式 `<chainId>.json`（入库）。需要共享给团队时，直接提交正式 `<chainId>.json` 即可。
 
 > 安全约束：`.env*` 不入库；`PRIVATE_KEY` 只允许存在于本地环境。
 
@@ -269,7 +266,8 @@ DRY_RUN=1 pnpm deploy:mainnet
 | `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID` | 连钱包时必填 | WalletConnect Cloud projectId；占位值仅能通过构建 |
 | `NEXT_PUBLIC_CHAIN_ID` | 否 | 默认 `31337`；`84532` 切到 Base Sepolia，`8453` 切到 Base 主网（wagmi `base`） |
 | `NEXT_PUBLIC_RPC_URL` | 否 | 默认 `http://127.0.0.1:8545` |
-| `NEXT_PUBLIC_USDC` / `NEXT_PUBLIC_PRIZE_TOKEN` / `NEXT_PUBLIC_YIELD_VAULT` / `NEXT_PUBLIC_TWAB_CONTROLLER` / `NEXT_PUBLIC_PRIZE_POOL` / `NEXT_PUBLIC_RNG_RELAY` / `NEXT_PUBLIC_VRF_COORDINATOR` / `NEXT_PUBLIC_PRIZE_VAULT` / `NEXT_PUBLIC_LIQUIDATION_PAIR` | 否 | 逐项覆盖 SSOT 地址 |
+
+> 合约地址不再通过 `NEXT_PUBLIC_*` 环境变量覆盖：由 `getDeployment(chainId)` 从部署清单解析。
 
 ### keeper（运行期注入，[keeper/.env.example](../../keeper/.env.example)；完整 runbook 见下文「keeper 运行」）
 
@@ -321,7 +319,7 @@ keeper 是常驻 Node 进程，运行时走 [tsx](https://github.com/privatenumb
 
 ### 前置条件
 
-1. 已按上节完成目标链部署（本地 `pnpm deploy:local`、测试网 `pnpm deploy:testnet` 或主网 `pnpm deploy:mainnet`），地址已在 SSOT 可解析——keeper 用 `getDeployment(chainId)`（**不读** `NEXT_PUBLIC_*`），依赖 `DEPLOYMENTS` 已登记的链：31337 / 84532 / 8453（主网地址在广播并回填 `DEPLOYMENTS[8453]` 后才可被 keeper 解析）。
+1. 已按上节完成目标链部署（本地 `pnpm deploy:local`、测试网 `pnpm deploy:testnet` 或主网 `pnpm deploy:mainnet`），地址已在 SSOT 可解析——keeper 用 `getDeployment(chainId)`（**不读** `NEXT_PUBLIC_*`），依赖部署清单已登记的链：31337 / 84532 / 8453（主网地址在广播并写入 `deployments/8453.json` 后才可被 keeper 解析）。
 2. keeper 钱包（`PRIVATE_KEY` 对应地址）持有：
    - **gas**：目标链原生代币（本地 anvil 账户 #0 自带 10000 ETH；测试网需 Base Sepolia 测试 ETH；主网需真实 ETH）。
    - **奖币（清算本金）**：清算需用奖币出价。本地与测试网奖币均为无权限 `MockERC20`，任意地址可 mint：
@@ -385,7 +383,7 @@ cast call $PAIR "liquidatableBalanceOf()(uint256)" --rpc-url $RPC   # 应 > 0
 RPC_URL=$RPC PRIVATE_KEY=$PK0 LIQUIDATION_POLL_INTERVAL_MS=5000 pnpm keeper:start
 ```
 
-> 上述地址是 `DEPLOYMENTS[31337]` 的确定性地址（部署者 nonce 序列未被打乱时不变，见上节「本地部署步骤」）；如需重新取值，看 `pnpm deploy:local` 的 stdout 或 [packages/contracts/src/deployments.ts](../../packages/contracts/src/deployments.ts) 中 `DEPLOYMENTS[31337]`。
+> 上述地址是 `deployments/31337.json` 的确定性地址（部署者 nonce 序列未被打乱时不变，见上节「本地部署步骤」）；如需重新取值，看 `pnpm deploy:local` 的 stdout 或 [packages/contracts/deployments/31337.json](../../packages/contracts/deployments/31337.json)。
 
 ### 进程管理 / 上线形态
 

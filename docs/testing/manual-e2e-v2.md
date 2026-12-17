@@ -20,7 +20,7 @@ M0 集成后收益源由部署期环境变量三档回退决定（[Deploy.s.sol]
 
 覆盖：
 
-- 双链启动、部署、地址回填、钱包接入。
+- 双链启动、部署、部署清单生成、钱包接入。
 - 前端写路径：存款（approve + deposit）、赎回（withdraw）、领奖（claimPrize）。
 - `cast` 模拟 keeper：注入收益、清算、快进时间、开奖。
 - 三条全局不变量链上抽检：零损失 / 份额守恒 / TWAB 只读追溯。
@@ -57,18 +57,12 @@ export USER1=0x70997970C51812dc3A010C7d01b50e0d17dc79C8
 export LIQ=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 ```
 
-从 `frontend/.env.local` 读取 9 个部署地址：
+从部署清单读取 9 个地址（短变量供后续 cast 命令复用；存在 `<chainId>.local.json` 时会整套覆盖正式清单）。路径 A/B 用默认的 31337；路径 C 部署到 84532 后执行 `CHAIN=84532` 重跑本块：
 
 ```bash
-USDC=$(grep '^NEXT_PUBLIC_USDC=' frontend/.env.local | cut -d= -f2)
-PRIZE=$(grep '^NEXT_PUBLIC_PRIZE_TOKEN=' frontend/.env.local | cut -d= -f2)
-YIELD=$(grep '^NEXT_PUBLIC_YIELD_VAULT=' frontend/.env.local | cut -d= -f2)
-TWAB=$(grep '^NEXT_PUBLIC_TWAB_CONTROLLER=' frontend/.env.local | cut -d= -f2)
-POOL=$(grep '^NEXT_PUBLIC_PRIZE_POOL=' frontend/.env.local | cut -d= -f2)
-RNG_RELAY=$(grep '^NEXT_PUBLIC_RNG_RELAY=' frontend/.env.local | cut -d= -f2)
-VRF=$(grep '^NEXT_PUBLIC_VRF_COORDINATOR=' frontend/.env.local | cut -d= -f2)
-VAULT=$(grep '^NEXT_PUBLIC_PRIZE_VAULT=' frontend/.env.local | cut -d= -f2)
-PAIR=$(grep '^NEXT_PUBLIC_LIQUIDATION_PAIR=' frontend/.env.local | cut -d= -f2)
+CHAIN=${CHAIN:-31337}
+eval "$(node scripts/sync-deployments.mjs show "$CHAIN" --shell)"
+# 只读核对单字段：node scripts/sync-deployments.mjs show "$CHAIN" --field prizePool
 ```
 
 ---
@@ -84,11 +78,11 @@ PAIR=$(grep '^NEXT_PUBLIC_LIQUIDATION_PAIR=' frontend/.env.local | cut -d= -f2)
 lsof -ti:8545 | xargs kill 2>/dev/null; sleep 1
 pnpm chain
 
-# 终端 2：默认 mock 路径部署，自动回填 frontend/.env.local
+# 终端 2：默认 mock 路径部署，写入 gitignored 的 31337.local.json（不入库）
 pnpm deploy:local
 ```
 
-预期：输出 9 地址 + `YvType : mock`，`.env.local` 9 个变量非空。
+预期：输出 9 地址 + `YvType : mock`，并写入 `packages/contracts/deployments/31337.local.json`；重跑 §2 的 `show` eval 后 `$USDC`/`$POOL` 等变量为本次部署地址。
 
 ### 3.2 存款与赎回
 
@@ -199,9 +193,11 @@ echo "totalSupply:"; cast call $ADAPTER "totalSupply()(uint256)" --rpc-url $RPC
 
 ### 4.4 存款与赎回（经 PrizeVault → adapter → Aave pool）
 
-把 9 地址手动填入 `frontend/.env.local`（或复用 §2 的 grep 读取，注意此时 `NEXT_PUBLIC_USDC` 应为 `$MOCK_USDC`）。给用户铸 USDC 并存款：
+§4.2 直接用 `forge script` 部署（不经 `deploy-local.sh`），部署后从最新 broadcast 固化为本地整套覆盖并载入短变量（`USDC` 即本路径的 `$MOCK_USDC`）。给用户铸 USDC 并存款：
 
 ```bash
+node scripts/sync-deployments.mjs ingest 31337 --local >/dev/null
+eval "$(node scripts/sync-deployments.mjs show 31337 --shell)"
 cast send $USDC "mint(address,uint256)" $USER1 1000000000 --rpc-url $RPC --private-key $PK1
 # 前端 /vault 存入 1000，或：
 cast send $USDC "approve(address,uint256)" $VAULT 1000000000 --rpc-url $RPC --private-key $PK1
@@ -257,7 +253,7 @@ YIELD_VAULT_ADDRESS=0xf430cb6E2b85f99222fBFA6dFEa18Ff60FA6B32a \
   pnpm deploy:testnet
 ```
 
-预期输出 `YvType : stata`。`deploy-testnet.sh` 自动把 9 地址 + `NEXT_PUBLIC_CHAIN_ID=84532` 写入 `frontend/.env.local`（无需手动复制，也无需改 `DEPLOYMENTS[84532]`）。
+预期输出 `YvType : stata`。`deploy-testnet.sh` 从 broadcast 解析 9 地址写入正式清单 `packages/contracts/deployments/84532.json`（SSOT，随仓库共享），并把 `NEXT_PUBLIC_CHAIN_ID=84532`、RPC 写入 `frontend/.env.local`（保留 WalletConnect projectId；不再往 env 写合约地址）。随后在当前 shell 执行 `CHAIN=84532` 重跑 §2 的 `show` eval 载入 `$USDC`/`$VAULT` 等短变量。
 
 ### 5.2 惰性计息验证（关键差异点）
 
@@ -294,11 +290,11 @@ cast call $VAULT "liquidatableBalanceOf()(uint256)" --rpc-url $RPC   # > 0，收
 
 ### 5.4 部署后必做
 
-1. 确认 `frontend/.env.local` 已被 `deploy-testnet.sh` 自动填入 9 地址 + `NEXT_PUBLIC_CHAIN_ID=84532`。
-2. `NEXT_PUBLIC_CHAIN_ID=84532 pnpm frontend:build` 验证（或重启 `pnpm frontend:dev`）。
+1. 确认 `packages/contracts/deployments/84532.json` 已被 `deploy-testnet.sh` 更新为本次部署地址（`node scripts/sync-deployments.mjs show 84532` 可列出 9 地址），且 `frontend/.env.local` 含 `NEXT_PUBLIC_CHAIN_ID=84532`。
+2. `NEXT_PUBLIC_WALLETCONNECT_PROJECT_ID=<id> NEXT_PUBLIC_CHAIN_ID=84532 pnpm frontend:build` 验证（或重启 `pnpm frontend:dev`；chainId 在启动时读取）。
 3. 小额 `deposit` → `redeem` roundtrip 冒烟，确认 `PrizeVault.totalAssets() >= totalSupply()`。
 4. 开奖入口已为 RngRelay（部署时 `setDrawManager(rngRelay)`），无需再 `setDrawManager`；keeper 到点调 `RngRelay.requestDraw()` 即可。
-5. （生产可选）把 9 地址补入 `DEPLOYMENTS[84532]` 并提交作为 SSOT；env 仍可覆盖。
+5. `84532.json` 即 SSOT，部署脚本已自动更新；核对 git diff 后随 PR 提交（地址变更需同步 `docs/architecture/module-contracts.md` 等引用）。
 
 ---
 
@@ -349,7 +345,7 @@ cast call $POOL "getClaimableAmount(address,uint8,uint32)(uint256)" $USER1 1 1 -
 
 | 现象 | 原因 / 处理 |
 |------|-------------|
-| 页面整体读不到合约（「奖池未部署或地址未配置」、转圈） | `.env.local` 为空或 dev server 在回填前已启动 → 重跑部署并**重启** `pnpm frontend:dev`；确认起链走 `pnpm chain`（注入 Multicall3）而非裸 `anvil` |
+| 页面整体读不到合约（「奖池未部署或地址未配置」、转圈） | 部署清单缺失（`node scripts/sync-deployments.mjs show <chainId>` 报错）或 dev server 在重新部署前已启动 → 重跑对应 deploy 脚本，用 `show <chainId> --shell` 在当前 shell 刷新变量，并**重启** `pnpm frontend:dev`；确认起链走 `pnpm chain`（注入 Multicall3）而非裸 `anvil` |
 | 重启 anvil 后钱包交易 pending / nonce 报错 | 链重置但 MetaMask 保留旧状态 → 钱包「设置 → 高级 → 清除活动账户数据」 |
 | 路径 B 部署后 `YvType` 不是 `aave-adapter` | 环境变量未传入或拼写错误：`USDC_ADDRESS` / `AAVE_POOL` / `AAVE_ATOKEN` 缺一不可；`deploy-local.sh` 不透传这些变量，必须直接调 `forge script Deploy.s.sol` |
 | 路径 B adapter 部署 revert `DeploySeedInsufficient` | 部署者 USDC 余额不足 seed（默认 1000e6）→ 先 `mint` 足够 USDC 给部署者，或设 `AAVE_ADAPTER_SEED=0` 跳过（会打印通胀攻击警告） |

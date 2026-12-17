@@ -10,7 +10,7 @@
 
 覆盖：
 
-- 本地链启动、合约部署、地址回填、钱包接入。
+- 本地链启动、合约部署、部署清单生成、钱包接入。
 - 前端 5 路由渲染与三条写路径：存款（approve + deposit）、赎回（withdraw）、领奖（claimPrize）。
 - 用 `cast` 模拟尚为空壳的 keeper：注入收益、荷兰拍清算、快进时间、通过 RngRelay 请求 Chainlink VRF 随机数开奖。
 - 三条全局不变量的**链上抽检**（自动化证明仍以 Foundry 为准）：
@@ -88,13 +88,13 @@ pnpm chain
 
 预期：日志出现 `Injected Multicall3 at 0xcA11...` 且进程常驻。Multicall3 缺失会导致前端所有批量读失败。
 
-### 4.2 部署 + 回填地址（终端 2）
+### 4.2 部署 + 生成部署清单（终端 2）
 
 ```bash
 pnpm deploy:local
 ```
 
-预期：forge 广播一批交易后打印 7 个合约地址，并提示「地址已回填 frontend/.env.local」。脚本说明见 [scripts/deploy-local.sh](../../scripts/deploy-local.sh)。
+预期：forge 广播一批交易后打印 9 个合约地址，并由 sync-deployments 写入 gitignored 的 `packages/contracts/deployments/31337.local.json`（整套覆盖正式清单，同时重新生成 `packages/contracts/src/generated/deployments.ts`）。脚本说明见 [scripts/deploy-local.sh](../../scripts/deploy-local.sh)。
 
 ### 4.3 终端变量初始化（终端 2，后续所有 cast 命令复用）
 
@@ -107,16 +107,8 @@ export USER1=0x70997970C51812dc3A010C7d01b50e0d17dc79C8
 export USER2=0x3C44CdDdB6a900fa2b585dd299e03d12FA4293BC
 export LIQ=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
 
-# 从 .env.local 自动读取 9 个地址
-USDC=$(grep '^NEXT_PUBLIC_USDC=' frontend/.env.local | cut -d= -f2)
-PRIZE=$(grep '^NEXT_PUBLIC_PRIZE_TOKEN=' frontend/.env.local | cut -d= -f2)
-YIELD=$(grep '^NEXT_PUBLIC_YIELD_VAULT=' frontend/.env.local | cut -d= -f2)
-TWAB=$(grep '^NEXT_PUBLIC_TWAB_CONTROLLER=' frontend/.env.local | cut -d= -f2)
-POOL=$(grep '^NEXT_PUBLIC_PRIZE_POOL=' frontend/.env.local | cut -d= -f2)
-RNG_RELAY=$(grep '^NEXT_PUBLIC_RNG_RELAY=' frontend/.env.local | cut -d= -f2)
-VRF=$(grep '^NEXT_PUBLIC_VRF_COORDINATOR=' frontend/.env.local | cut -d= -f2)
-VAULT=$(grep '^NEXT_PUBLIC_PRIZE_VAULT=' frontend/.env.local | cut -d= -f2)
-PAIR=$(grep '^NEXT_PUBLIC_LIQUIDATION_PAIR=' frontend/.env.local | cut -d= -f2)
+# 从部署清单读取 9 个地址（deploy:local 写入的 31337.local.json 会整套覆盖正式清单）
+eval "$(node scripts/sync-deployments.mjs show 31337 --shell)"
 
 # 给浏览器用户铸 1000 USDC（6 decimals）
 cast send $USDC "mint(address,uint256)" $USER1 1000000000 \
@@ -140,7 +132,7 @@ cast send $USDC "mint(address,uint256)" $USER2 1000000000 \
 
 | 用例 | 步骤 | 预期 |
 |------|------|------|
-| TC-ENV-01 | anvil / 部署 / 前端均启动 | 三个进程无报错，`.env.local` 7 个地址非空 |
+| TC-ENV-01 | anvil / 部署 / 前端均启动 | 三个进程无报错，`node scripts/sync-deployments.mjs show 31337` 能列出 9 个地址（`.env.local` 仅保留 chainId/RPC/WalletConnect） |
 | TC-ENV-02 | 打开 `/`，点连接钱包选 MetaMask | 顶部显示 #1 缩写地址（`0x7099…79C8`）与本地网络，无「地址未配置」类错误 |
 | TC-ENV-03 | 依次访问 `/`、`/vault`、`/prizes`、`/account`、`/draw/1` | 前 4 页正常渲染；`/draw/1` 在未开奖时提示期数不存在（不是 500/白屏） |
 
@@ -377,7 +369,7 @@ cast call $POOL "getClaimableAmount(address,uint8,uint32)(uint256)" $USER1 1 1 -
 
 | 现象 | 原因 / 处理 |
 |------|-------------|
-| 页面整体读不到合约（「奖池未部署或地址未配置」、转圈） | `.env.local` 为空或 dev server 在回填前已启动 → 重跑 `pnpm deploy:local` 并**重启** `pnpm frontend:dev`；另确认起链走的是 `pnpm chain`（注入 Multicall3）而非裸 `anvil` |
+| 页面整体读不到合约（「奖池未部署或地址未配置」、转圈） | 部署清单缺失（`node scripts/sync-deployments.mjs show 31337` 报错）或 dev server 在重新部署前已启动 → 重跑 `pnpm deploy:local`，在当前 shell 重新 `eval "$(node scripts/sync-deployments.mjs show 31337 --shell)"`，并**重启** `pnpm frontend:dev`；另确认起链走的是 `pnpm chain`（注入 Multicall3）而非裸 `anvil` |
 | 重启 anvil 后钱包交易一直 pending / nonce 报错 | 链重置但 MetaMask 保留旧状态 → 钱包「设置 → 高级 → 清除活动账户数据」，再重跑 §4 |
 | `/account` 刚存款后看不到可领奖金 | 需要先完成 §6（清算 + 到点开奖）；TWAB 只覆盖存款之后的时间窗口，这是防闪电存款的预期行为 |
 | `requestDraw` revert `RngRelayDrawNotReady` | 时间未到：`nextDrawStart() = 部署时间戳 + 1 天 × 期数`，先 `evm_increaseTime` 再 `evm_mine` |

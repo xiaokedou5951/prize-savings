@@ -52,7 +52,7 @@ BASE_RPC_URL=<your-rpc> forge test --root contracts --match-test ForkStata
 
 ## SSOT 指针（审计员核对地址 / ABI 时用）
 
-- 部署地址（31337 / 84532）：[packages/contracts/src/deployments.ts](../../packages/contracts/src/deployments.ts)
+- 部署地址（31337 / 84532）：[packages/contracts/deployments/](../../packages/contracts/deployments/)（`<chainId>.json`，经 `getDeployment()` 解析）
 - ABI 常量（TS，前端/keeper 消费）：[packages/contracts/src/abis/](../../packages/contracts/src/abis/)
 - 接口签名（Solidity）：[contracts/src/interfaces/](../../contracts/src/interfaces/)
 
